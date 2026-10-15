@@ -63,6 +63,13 @@ describe('isRetryableModelError', () => {
     );
   });
 
+  it('never retries a failure the chain raised itself, whatever its text says', () => {
+    assert.equal(
+      isRetryableModelError(new PermanentModelError('src/billing/quota.ts hit a 429 rate limit')),
+      false,
+    );
+  });
+
   it('survives values that are not errors', () => {
     assert.equal(isRetryableModelError(undefined), false);
     assert.equal(isRetryableModelError(null), false);
