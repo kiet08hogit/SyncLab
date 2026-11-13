@@ -75,6 +75,27 @@ export class GithubTokenService {
     );
   }
 
+  async findMigrationPullRequest(
+    token: string,
+    fullName: string,
+    branch: string,
+  ): Promise<string | null> {
+    const owner = fullName.split('/')[0];
+    const search = new URLSearchParams({ state: 'all', head: `${owner}:${branch}`, per_page: '1' });
+    const github = this.config.get('github', { infer: true });
+    const response = await fetch(`${github.apiUrl}/repos/${fullName}/pulls?${search}`, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+    }).catch(toBadGateway);
+    if (!response.ok)
+      throw new BadGatewayException('Could not reconcile migration publication with GitHub');
+    const pulls = (await response.json()) as Array<{ html_url: string }>;
+    return pulls[0]?.html_url ?? null;
+  }
+
   /**
    * Resolves what a Repository row needs when there is no webhook payload to
    * read it from. With only GITHUB_TOKEN configured the installation id is 0,

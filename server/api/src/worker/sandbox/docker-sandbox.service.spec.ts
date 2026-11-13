@@ -186,6 +186,26 @@ describe('DockerSandboxService', () => {
   });
 
   describe('run', () => {
+    it('never starts a phase if the lock is lost while its container is being created', async () => {
+      const { service, docker, volume, onSteps } = setup({});
+      const controller = new AbortController();
+      const container = {
+        remove: jest.fn().mockResolvedValue(undefined),
+        start: jest.fn(),
+        attach: jest.fn(),
+      };
+      docker.createContainer.mockImplementationOnce(() => {
+        controller.abort(new Error('lock session lost'));
+        return Promise.resolve(container as never);
+      });
+      await expect(
+        service.run('job-1', params(), onSteps, async () => {}, controller.signal),
+      ).rejects.toThrow('lock session lost');
+      expect(container.start).not.toHaveBeenCalled();
+      expect(container.remove).toHaveBeenCalledWith({ force: true });
+      expect(volume.remove).toHaveBeenCalledWith({ force: true });
+    });
+
     it('runs every phase on one job volume and returns the pull request url', async () => {
       const { service, docker, created, containers, volume, onSteps } = setup({
         prepare: [

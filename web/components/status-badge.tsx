@@ -5,6 +5,8 @@ import { cn } from "@/lib/utils";
 import type { JobStatus } from "@/lib/types";
 
 export const STATUS_META: Record<JobStatus, { label: string; icon: LucideIcon; text: string; className: string }> = {
+  CANCELLED: { label: "Cancelled", icon: CircleX, text: "text-muted-foreground", className: "text-muted-foreground bg-muted" },
+  PUBLISHING: { label: "Publishing", icon: LoaderCircle, text: "text-status-running", className: "text-status-running bg-status-running/12" },
   QUEUED: {
     label: "Queued",
     icon: CircleDashed,

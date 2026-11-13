@@ -19,6 +19,7 @@ export interface AccessibleRepository {
   fullName: string;
   installationId: bigint;
   private: boolean;
+  canManageJobs?: boolean;
 }
 
 export interface GithubUser {
@@ -89,16 +90,20 @@ export class GithubUserService {
       installations
         .filter((installation) => !installation.suspended_at)
         .map(async (installation) => {
-          const repos = await this.paginate<{ id: number; full_name: string; private: boolean }>(
-            token,
-            `/user/installations/${installation.id}/repositories`,
-            'repositories',
-          );
+          const repos = await this.paginate<{
+            id: number;
+            full_name: string;
+            private: boolean;
+            permissions?: { push?: boolean; admin?: boolean; maintain?: boolean };
+          }>(token, `/user/installations/${installation.id}/repositories`, 'repositories');
           return repos.map((repo) => ({
             githubRepoId: BigInt(repo.id),
             fullName: repo.full_name,
             installationId: BigInt(installation.id),
             private: repo.private,
+            canManageJobs: Boolean(
+              repo.permissions?.push || repo.permissions?.admin || repo.permissions?.maintain,
+            ),
           }));
         }),
     );

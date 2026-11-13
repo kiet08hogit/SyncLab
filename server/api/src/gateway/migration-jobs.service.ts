@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { Prisma } from '@prisma/client';
@@ -11,6 +11,8 @@ import {
   MigrationKind,
   type MigrationJobData,
 } from '../common/constants';
+
+import type { Caller } from './api-auth.guard';
 
 const UNIQUE_CONSTRAINT_VIOLATION = 'P2002';
 
@@ -41,6 +43,49 @@ export class MigrationJobsService {
     @InjectQueue(MIGRATION_QUEUE) private readonly migrationQueue: Queue,
     private readonly prisma: PrismaService,
   ) {}
+
+  async cancel(caller: Caller, id: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const where = {
+        id,
+        repository:
+          caller.kind === 'service'
+            ? {}
+            : {
+                githubRepoId: {
+                  in: [...caller.repositories.values()]
+                    .filter((repo) => repo.canManageJobs)
+                    .map((repo) => repo.githubRepoId),
+                },
+              },
+      };
+      const { count } = await tx.migrationJob.updateMany({
+        where: {
+          ...where,
+          status: { in: [JobStatus.QUEUED, JobStatus.IN_PROGRESS] },
+          publicationPending: false,
+        },
+        data: { status: JobStatus.CANCELLED, errorMessage: null },
+      });
+      const job = await tx.migrationJob.findFirst({ where });
+      if (!job) throw new NotFoundException(`Migration job ${id} was not found`);
+      if (!count && job.status !== JobStatus.CANCELLED) {
+        throw new ConflictException(
+          'This job has finished or is publishing and can no longer be cancelled.',
+        );
+      }
+      if (count)
+        await tx.executionLog.create({
+          data: {
+            jobId: id,
+            step: 'CANCELLED',
+            output:
+              'Cancellation requested. An active sandbox phase finishes before cleanup; no further phases will start.',
+          },
+        });
+      return { id, status: job.status };
+    });
+  }
 
   async enqueue(input: EnqueueMigrationInput): Promise<EnqueueMigrationResult> {
     const repo = await this.prisma.repository.upsert({

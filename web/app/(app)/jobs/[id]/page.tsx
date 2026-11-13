@@ -7,6 +7,7 @@ import { ArrowLeft, CircleX, ExternalLink, GitBranch } from "lucide-react";
 import { ExecutionLogView } from "@/components/execution-log-view";
 import { PipelineTrack } from "@/components/pipeline-track";
 import { LiveRefresh } from "@/components/live-refresh";
+import { CancelButton } from "@/components/cancel-button";
 import { RetryButton } from "@/components/retry-button";
 import { JobSkeleton } from "@/components/skeletons";
 import { StatusBadge } from "@/components/status-badge";
@@ -54,7 +55,7 @@ async function JobDetailView({ params }: Pick<PageProps<"/jobs/[id]">, "params">
 
   return (
     <>
-      <LiveRefresh active={job.status === "QUEUED" || job.status === "IN_PROGRESS"} />
+      <LiveRefresh active={job.status === "QUEUED" || job.status === "IN_PROGRESS" || job.status === "PUBLISHING"} />
       <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-3">
@@ -123,6 +124,7 @@ async function JobDetailView({ params }: Pick<PageProps<"/jobs/[id]">, "params">
             )}
           </dl>
         </div>
+        {job.canCancel === true && !isSampleJob(job.id) && (await isLive()) && <CancelButton jobId={job.id} />}
         {canRetry && <RetryButton jobId={job.id} />}
         {job.pullRequestUrl && (
           <Button asChild className="w-fit">
@@ -144,6 +146,13 @@ async function JobDetailView({ params }: Pick<PageProps<"/jobs/[id]">, "params">
         </div>
       )}
 
+      <dl className="grid gap-4 border bg-card p-5 text-sm sm:grid-cols-3">
+        <div><dt className="text-muted-foreground">Job ID</dt><dd className="mt-1 break-all font-mono text-xs">{job.id}</dd></div>
+        <div><dt className="text-muted-foreground">Migration type</dt><dd className="mt-1">{job.kind === "api_change" ? "API change" : "Dependency update"}</dd></div>
+        <div><dt className="text-muted-foreground">Attempts started</dt><dd className="mt-1 tabular-nums">{job.attemptsStarted ?? job.executionLogs.filter((log) => log.step === "STARTED").length}</dd></div>
+      </dl>
+      {job.status === "CANCELLED" && <p role="status" className="text-sm text-muted-foreground">Migration cancelled. An active phase may still be finishing before cleanup.</p>}
+      {job.status === "PUBLISHING" && <p role="status" className="text-sm text-muted-foreground">Publishing the pull request. Cancellation is no longer available.</p>}
       <section aria-labelledby="pipeline-heading" className="corner-mark flex flex-col gap-5 border bg-card p-5 sm:p-6">
         <h2 id="pipeline-heading" className="label-mono text-muted-foreground">
           Pipeline
@@ -157,7 +166,7 @@ async function JobDetailView({ params }: Pick<PageProps<"/jobs/[id]">, "params">
         />
       </section>
 
-      <ExecutionLogView logs={job.executionLogs} initiallyTerminal={job.status === "IN_PROGRESS"} />
+      <ExecutionLogView logs={job.executionLogs} initiallyTerminal={job.status === "IN_PROGRESS" || job.status === "PUBLISHING"} />
     </>
   );
 }

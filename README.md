@@ -629,6 +629,22 @@ Only the newest completed scan of a repository keeps its `api_usages`; completin
 `api_source_snapshots` gets a row only when a source's extracted text changes, and `breaking_changes` is unique on `(provider_id, kind, subject_key)`, so reading the same retirement again updates it instead of adding one.
 `api_impacts` is unique on `(breaking_change_id, repository_id)` and holds the files a confirmed change affects in that repository.
 
+## Job operations
+
+The dashboard shows 25 jobs per page and keeps status, repository and search filters in pagination links.
+`GET /migrations` accepts `limit` (1 to 500) and `offset` (0 to 1,000,000), ordered by creation time and job ID descending.
+Job details show the job ID, migration type and persisted number of worker attempts started.
+
+`POST /migrations/:id/cancel` cancels queued or running jobs for callers with repository write, maintain or admin permission, or a service token.
+Repeated cancellation succeeds without adding another audit log.
+A running sandbox finishes its current phase, then cleans up without starting another phase.
+An atomic transition to `PUBLISHING` closes cancellation before pull-request creation; finished or publishing jobs return 409 on cancellation.
+Cancelled jobs remain in history and are skipped on queue redelivery.
+Publishing redelivery preserves the publishing state, and per-attempt tokens prevent a stale worker from overwriting a newer attempt's state.
+A PostgreSQL advisory session lock serializes worker attempts for each job, and recovery removes orphan sandbox containers from the previous attempt before starting another.
+Publication uncertainty survives exhausted retries, so a later retry reconciles the PR before running again and cancellation remains unavailable until that check finishes.
+Deploy the job-operations database migration before starting the updated gateway and worker.
+
 ## Failure handling and retries
 
 BullMQ is configured with 3 attempts and exponential backoff starting at 2 minutes.

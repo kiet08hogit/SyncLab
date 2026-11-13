@@ -33,7 +33,14 @@ describe('MigrationProcessor', () => {
     } as never);
 
     const prisma = {
-      migrationJob: { update: jest.fn().mockResolvedValue(undefined) },
+      withJobLock: jest.fn((_id: string, run: (signal: AbortSignal) => Promise<void>) =>
+        run(new AbortController().signal),
+      ),
+      migrationJob: {
+        update: jest.fn().mockResolvedValue(undefined),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ status: JobStatus.IN_PROGRESS }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
       executionLog: { createMany: jest.fn().mockResolvedValue(undefined) },
       breakingChange: { findMany: jest.fn().mockResolvedValue([]) },
     };
@@ -56,7 +63,11 @@ describe('MigrationProcessor', () => {
     ).rejects.toBeInstanceOf(UnrecoverableError);
 
     expect(prisma.migrationJob.update).toHaveBeenCalledWith({
-      where: { id: 'job-1' },
+      where: {
+        id: 'job-1',
+        runToken: undefined,
+        status: { in: [JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+      },
       data: { status: JobStatus.FAILED, errorMessage: 'refactor produced no changes' },
     });
     const statuses = prisma.migrationJob.update.mock.calls.map(
@@ -100,7 +111,14 @@ describe('MigrationProcessor', () => {
       } as never);
 
       const prisma = {
-        migrationJob: { update: jest.fn().mockResolvedValue(undefined) },
+        withJobLock: jest.fn((_id: string, run: (signal: AbortSignal) => Promise<void>) =>
+          run(new AbortController().signal),
+        ),
+        migrationJob: {
+          update: jest.fn().mockResolvedValue(undefined),
+          findUniqueOrThrow: jest.fn().mockResolvedValue({ status: JobStatus.IN_PROGRESS }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
         executionLog: { createMany: jest.fn().mockResolvedValue(undefined) },
         breakingChange: {
           findUnique: jest.fn().mockResolvedValue(change),
@@ -131,6 +149,90 @@ describe('MigrationProcessor', () => {
       const job = { data: { jobId: 'job-1', repoUrl: '' } } as never;
       return { processor, prisma, sandbox, job };
     }
+
+    it('reconciles a published PR before migration validation or model calls on recovery', async () => {
+      const { processor, prisma, sandbox, job } = setup();
+      const claim = await jest.mocked(claimMigrationJob)({} as never, 'job-1');
+      if (claim.kind !== 'claimed') throw new Error('expected claim');
+      jest
+        .mocked(claimMigrationJob)
+        .mockResolvedValue({ ...claim, record: { ...claim.record, status: JobStatus.PUBLISHING } });
+      const github = (
+        processor as unknown as { githubToken: { findMigrationPullRequest: jest.Mock } }
+      ).githubToken;
+      github.findMigrationPullRequest = jest
+        .fn()
+        .mockResolvedValue('https://github.com/acme/widgets/pull/9');
+      Object.assign(prisma.breakingChange, {
+        findUniqueOrThrow: jest.fn().mockResolvedValue(CHANGE),
+      });
+      await processor.process(job);
+      expect(sandbox.run).not.toHaveBeenCalled();
+      expect(prisma.migrationJob.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            status: JobStatus.COMPLETED,
+            publicationPending: false,
+            pullRequestUrl: 'https://github.com/acme/widgets/pull/9',
+            errorMessage: null,
+          },
+        }),
+      );
+    });
+
+    it('keeps publication recovery closed to cancellation on a transient reconciliation failure', async () => {
+      const { processor, prisma, sandbox } = setup();
+      const claim = await jest.mocked(claimMigrationJob)({} as never, 'job-1');
+      if (claim.kind !== 'claimed') throw new Error('expected claim');
+      jest
+        .mocked(claimMigrationJob)
+        .mockResolvedValue({ ...claim, record: { ...claim.record, status: JobStatus.PUBLISHING } });
+      const github = (
+        processor as unknown as { githubToken: { findMigrationPullRequest: jest.Mock } }
+      ).githubToken;
+      github.findMigrationPullRequest = jest
+        .fn()
+        .mockRejectedValue(new Error('GitHub temporarily unavailable'));
+      Object.assign(prisma.breakingChange, {
+        findUniqueOrThrow: jest.fn().mockResolvedValue(CHANGE),
+      });
+      await expect(
+        processor.process({
+          data: { jobId: 'job-1', repoUrl: '' },
+          attemptsMade: 0,
+          opts: { attempts: 3 },
+        } as never),
+      ).rejects.toThrow('GitHub temporarily unavailable');
+      expect(sandbox.run).not.toHaveBeenCalled();
+      expect(prisma.migrationJob.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: { status: JobStatus.PUBLISHING, errorMessage: 'GitHub temporarily unavailable' },
+        }),
+      );
+    });
+
+    it('stops at a phase boundary after cancellation without failing or retrying', async () => {
+      const { processor, prisma, sandbox, job } = setup();
+      sandbox.run.mockImplementationOnce(async (...args: unknown[]) => {
+        prisma.migrationJob.findUniqueOrThrow.mockResolvedValue({ status: JobStatus.CANCELLED });
+        await (args[2] as (steps: unknown[]) => Promise<void>)([]);
+        return { ok: true, pullRequestUrl: '' };
+      });
+      await processor.process(job);
+      expect(prisma.migrationJob.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses publication when cancellation wins the atomic transition', async () => {
+      const { processor, prisma, sandbox, job } = setup();
+      sandbox.run.mockImplementationOnce(async (...args: unknown[]) => {
+        prisma.migrationJob.updateMany.mockResolvedValue({ count: 0 });
+        prisma.migrationJob.findUniqueOrThrow.mockResolvedValue({ status: JobStatus.CANCELLED });
+        await (args[3] as () => Promise<void>)();
+        return { ok: true, pullRequestUrl: '' };
+      });
+      await processor.process(job);
+      expect(prisma.migrationJob.update).not.toHaveBeenCalled();
+    });
 
     it('hands the sandbox the brief, the impact files and a branch named after the change', async () => {
       const { processor, prisma, sandbox, job } = setup();
@@ -188,9 +290,10 @@ describe('MigrationProcessor', () => {
         },
       });
       expect(prisma.migrationJob.update).toHaveBeenCalledWith({
-        where: { id: 'job-1' },
+        where: { id: 'job-1', runToken: undefined, status: JobStatus.PUBLISHING },
         data: {
           status: JobStatus.COMPLETED,
+          publicationPending: false,
           pullRequestUrl: 'https://github.com/acme/widgets/pull/9',
           errorMessage: null,
         },
@@ -314,7 +417,11 @@ describe('MigrationProcessor', () => {
 
         expect(sandbox.run).not.toHaveBeenCalled();
         expect(prisma.migrationJob.update).toHaveBeenCalledWith({
-          where: { id: 'job-1' },
+          where: {
+            id: 'job-1',
+            runToken: undefined,
+            status: { in: [JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+          },
           data: {
             status: JobStatus.FAILED,
             errorMessage: expect.stringMatching(message) as unknown,
@@ -337,7 +444,14 @@ describe('MigrationProcessor', () => {
       } as never);
 
       const prisma = {
-        migrationJob: { update: jest.fn().mockResolvedValue(undefined) },
+        withJobLock: jest.fn((_id: string, run: (signal: AbortSignal) => Promise<void>) =>
+          run(new AbortController().signal),
+        ),
+        migrationJob: {
+          update: jest.fn().mockResolvedValue(undefined),
+          findUniqueOrThrow: jest.fn().mockResolvedValue({ status: JobStatus.IN_PROGRESS }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
         executionLog: { createMany: jest.fn().mockResolvedValue(undefined) },
         breakingChange: { findMany: jest.fn().mockResolvedValue([]) },
       };
@@ -372,7 +486,11 @@ describe('MigrationProcessor', () => {
 
       // FAILED here would let a trigger during the backoff queue a second run.
       expect(prisma.migrationJob.update).toHaveBeenCalledWith({
-        where: { id: 'job-1' },
+        where: {
+          id: 'job-1',
+          runToken: undefined,
+          status: { in: [JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+        },
         data: { status: JobStatus.QUEUED, errorMessage: 'model rate limited' },
       });
     });
@@ -383,7 +501,11 @@ describe('MigrationProcessor', () => {
       await expect(processor.process(attempt(2))).rejects.toThrow('model rate limited');
 
       expect(prisma.migrationJob.update).toHaveBeenCalledWith({
-        where: { id: 'job-1' },
+        where: {
+          id: 'job-1',
+          runToken: undefined,
+          status: { in: [JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+        },
         data: { status: JobStatus.FAILED, errorMessage: 'model rate limited' },
       });
     });

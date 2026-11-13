@@ -1,4 +1,5 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
+import type { Client } from 'pg';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Job, UnrecoverableError } from 'bullmq';
@@ -53,23 +54,63 @@ export class MigrationProcessor extends WorkerHost {
   }
 
   async process(job: Job<MigrationJobData>): Promise<void> {
+    await this.prisma.withJobLock(job.data.jobId, async (signal, client) => {
+      const previous = await this.prisma.migrationJob.findUniqueOrThrow({
+        where: { id: job.data.jobId },
+      });
+      if (previous.runToken)
+        await this.sandbox.cleanupRun(`${job.data.jobId}-${previous.runToken}`);
+      signal.throwIfAborted();
+      await this.processLocked(job, signal, client);
+    });
+  }
+
+  private async processLocked(
+    job: Job<MigrationJobData>,
+    signal: AbortSignal,
+    client?: Client,
+  ): Promise<void> {
     const { jobId } = job.data;
 
-    const claimed = await claimMigrationJob(this.prisma, jobId);
+    const claimed = await claimMigrationJob(this.prisma, jobId, client);
+    signal.throwIfAborted();
     if (claimed.kind === 'skipped') {
       await this.log(jobId, [
         {
           step: LogStep.SKIPPED,
-          output: `Job is already ${JobStatus.COMPLETED}${claimed.pullRequestUrl ? ` (${claimed.pullRequestUrl})` : ''}.`,
+          output: `Job is already terminal${claimed.pullRequestUrl ? ` (${claimed.pullRequestUrl})` : ''}.`,
         },
       ]);
       return;
     }
 
     const record = claimed.record;
+    let publicationReconciled = record.status !== JobStatus.PUBLISHING;
 
     try {
       const token = await this.githubToken.getInstallationToken(record.repository.installationId);
+      if (record.status === JobStatus.PUBLISHING) {
+        const branch = await this.publicationBranch(record);
+        const existing = await this.githubToken.findMigrationPullRequest(
+          token,
+          record.repository.fullName,
+          branch,
+        );
+        signal.throwIfAborted();
+        publicationReconciled = true;
+        if (existing) {
+          await this.prisma.migrationJob.update({
+            where: { id: jobId, runToken: record.runToken, status: JobStatus.PUBLISHING },
+            data: {
+              status: JobStatus.COMPLETED,
+              publicationPending: false,
+              pullRequestUrl: existing,
+              errorMessage: null,
+            },
+          });
+          return;
+        }
+      }
       const llm = this.config.get('llm', { infer: true });
 
       const keyEnv = LLM_API_KEY_ENV[llm.provider];
@@ -98,7 +139,34 @@ export class MigrationProcessor extends WorkerHost {
 
       await this.sandbox.ensureImage();
 
-      const outcome = await this.sandbox.run(jobId, params, (steps) => this.log(jobId, steps));
+      const checkCancellation = async () => {
+        signal.throwIfAborted();
+        const current = await this.prisma.migrationJob.findUniqueOrThrow({ where: { id: jobId } });
+        if (current.status === JobStatus.CANCELLED || current.runToken !== record.runToken)
+          throw new UnrecoverableError('Migration cancelled');
+      };
+      await checkCancellation();
+      const outcome = await this.sandbox.run(
+        record.runToken ? `${jobId}-${record.runToken}` : jobId,
+        params,
+        async (steps) => {
+          await this.log(jobId, steps);
+          await checkCancellation();
+        },
+        async () => {
+          // The conditional update is the barrier between cancellation and publication.
+          const { count } = await this.prisma.migrationJob.updateMany({
+            where: {
+              id: jobId,
+              runToken: record.runToken,
+              status: { in: [JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+            },
+            data: { status: JobStatus.PUBLISHING, publicationPending: true },
+          });
+          if (!count) throw new UnrecoverableError('Migration cancelled before publication');
+        },
+        signal,
+      );
 
       if (!outcome.ok) {
         const message = outcome.error ?? 'sandbox run failed';
@@ -110,18 +178,41 @@ export class MigrationProcessor extends WorkerHost {
       }
 
       await this.prisma.migrationJob.update({
-        where: { id: jobId },
+        where: { id: jobId, runToken: record.runToken, status: JobStatus.PUBLISHING },
         data: {
           status: JobStatus.COMPLETED,
+          publicationPending: false,
           pullRequestUrl: outcome.pullRequestUrl ?? null,
           errorMessage: null,
         },
       });
     } catch (error: unknown) {
+      if (signal.aborted) throw error;
       const message = error instanceof Error ? error.message : String(error);
-      await this.fail(jobId, message, willRetry(job, error));
+      const current = await this.prisma.migrationJob.findUniqueOrThrow({ where: { id: jobId } });
+      if (current.status === JobStatus.CANCELLED || current.runToken !== record.runToken) return;
+      await this.fail(
+        jobId,
+        record.runToken,
+        message,
+        willRetry(job, error),
+        !publicationReconciled,
+      );
       throw error;
     }
+  }
+
+  private async publicationBranch(record: JobWithRepository): Promise<string> {
+    if (record.kind === MigrationKind.DEPENDENCY)
+      return `synclab/${slug(record.dependencyName ?? '')}-${slug(record.targetVersion ?? '')}`;
+    const change = await this.prisma.breakingChange.findUniqueOrThrow({
+      where: { id: record.breakingChangeId! },
+      include: { provider: true },
+    });
+    const subject = slug(change.field ?? change.operation ?? change.kind)
+      .slice(0, 60)
+      .replace(/-+$/, '');
+    return `synclab/api-${change.provider.slug}-${subject}-${change.id.slice(0, 8)}`;
   }
 
   /**
@@ -254,11 +345,28 @@ export class MigrationProcessor extends WorkerHost {
    * backoff would let a new trigger re-queue it, and the trigger's run and the
    * retry would then both execute.
    */
-  private async fail(jobId: string, message: string, retrying: boolean): Promise<void> {
+  private async fail(
+    jobId: string,
+    runToken: string | null,
+    message: string,
+    retrying: boolean,
+    publicationUncertain = false,
+  ): Promise<void> {
     try {
       await this.prisma.migrationJob.update({
-        where: { id: jobId },
-        data: { status: retrying ? JobStatus.QUEUED : JobStatus.FAILED, errorMessage: message },
+        where: {
+          id: jobId,
+          runToken,
+          status: { in: [JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+        },
+        data: {
+          status: retrying
+            ? publicationUncertain
+              ? JobStatus.PUBLISHING
+              : JobStatus.QUEUED
+            : JobStatus.FAILED,
+          errorMessage: message,
+        },
       });
       await this.log(jobId, [{ step: LogStep.FAILED, output: message }]);
     } catch (error: unknown) {

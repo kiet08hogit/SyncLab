@@ -2,7 +2,7 @@
 
 import { refresh } from "next/cache";
 
-import { ApiUnauthorizedError, createMigration, fetchJob } from "@/lib/api";
+import { ApiUnauthorizedError, cancelMigration, createMigration, fetchJob } from "@/lib/api";
 import { getSession } from "@/lib/session";
 
 export interface RetryJobState {
@@ -44,6 +44,19 @@ export async function retryJob(jobId: string): Promise<RetryJobState> {
     return { error: "The SyncLab API could not be reached. Check that the gateway is running." };
   }
 
+  refresh();
+  return { error: null };
+}
+
+export async function cancelJob(jobId: string): Promise<RetryJobState> {
+  const session = await getSession();
+  if (!session) return { error: "Sign in again to cancel this migration." };
+  try {
+    await cancelMigration(session.accessToken, jobId);
+  } catch (error) {
+    if (error instanceof ApiUnauthorizedError) return { error: "Sign in again to cancel this migration." };
+    return { error: error instanceof Error ? error.message : "Cancellation failed. Try again." };
+  }
   refresh();
   return { error: null };
 }

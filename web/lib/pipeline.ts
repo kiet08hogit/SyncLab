@@ -53,6 +53,7 @@ export function pipelineStages(
 
   return all.map((stage, index) => {
     let state: StageState = "pending";
+    if (status === "PUBLISHING") return { stage, label: LABELS[stage], shortLabel: SHORT_LABELS[stage] ?? LABELS[stage], state: stage === "PR" ? "running" : "done" };
     if (status === "COMPLETED" || (status !== "QUEUED" && index < current)) {
       state = "done";
     } else if (index === current && status === "FAILED") {
@@ -65,6 +66,8 @@ export function pipelineStages(
 }
 
 export function describePipeline(stages: StageView[], status: JobStatus): string {
+  if (status === "CANCELLED") return "Migration cancelled";
+  if (status === "PUBLISHING") return "Publishing pull request";
   if (status === "QUEUED") return "Waiting for a worker";
   if (status === "COMPLETED") return "All stages passed";
   const current = stages.find((stage) => stage.state === "running" || stage.state === "failed");

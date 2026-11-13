@@ -321,7 +321,7 @@ function allJobs(): JobDetail[] {
 }
 
 export async function getJobs(
-  filter: { status?: JobStatus; repository?: string; query?: string } = {},
+  filter: { status?: JobStatus; repository?: string; query?: string; limit?: number; offset?: number } = {},
 ): Promise<JobWithRepository[]> {
   await connection();
   const session = await getSession();
@@ -338,7 +338,7 @@ export async function getJobs(
         (job.dependencyName ?? "").toLowerCase().includes(query) ||
         job.repository.fullName.toLowerCase().includes(query) ||
         (job.targetVersion ?? "").toLowerCase().includes(query),
-    );
+    ).slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? 100));
 }
 
 /** Whether getJob serves this id from the samples rather than the API. */
@@ -359,7 +359,7 @@ export async function getStatusCounts(): Promise<Record<JobStatus, number>> {
   const session = await getSession();
   if (session) return countJobs(session.accessToken);
 
-  const counts: Record<JobStatus, number> = { QUEUED: 0, IN_PROGRESS: 0, COMPLETED: 0, FAILED: 0 };
+  const counts: Record<JobStatus, number> = { QUEUED: 0, IN_PROGRESS: 0, COMPLETED: 0, FAILED: 0, CANCELLED: 0, PUBLISHING: 0 };
   for (const job of allJobs()) {
     counts[job.status] += 1;
   }

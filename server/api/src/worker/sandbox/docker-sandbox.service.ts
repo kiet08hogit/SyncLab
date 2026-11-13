@@ -77,6 +77,28 @@ export class DockerSandboxService {
     };
   }
 
+  /** Remove orphan phases before a replacement attempt can publish or reopen cancellation. */
+  async cleanupRun(runId: string): Promise<void> {
+    const containers = await this.docker.listContainers({
+      all: true,
+      filters: { label: [`com.synclab.run=synclab-job-${runId}`] },
+    });
+    for (const container of containers) {
+      await this.docker
+        .getContainer(container.Id)
+        .remove({ force: true })
+        .catch((error: unknown) => {
+          if ((error as { statusCode?: number }).statusCode !== 404) throw error;
+        });
+    }
+    await this.docker
+      .getVolume(`synclab-job-${runId}`)
+      .remove({ force: true })
+      .catch((error: unknown) => {
+        if ((error as { statusCode?: number }).statusCode !== 404) throw error;
+      });
+  }
+
   /**
    * The sandbox image is built locally rather than pulled, so a missing image
    * is a setup mistake worth reporting clearly instead of a registry lookup.
@@ -102,16 +124,16 @@ export class DockerSandboxService {
     jobId: string,
     params: SandboxJobParams,
     onSteps: StepListener,
+    beforePublish: () => Promise<void> = async () => {},
+    signal?: AbortSignal,
   ): Promise<SandboxRunOutcome> {
+    const runPhase = (phase: SandboxPhase, volume: string, env: Record<string, string>) =>
+      this.runPhase(phase, volume, env, signal);
     const volumeName = `synclab-job-${jobId}`;
     await this.docker.createVolume({ Name: volumeName, Labels: { 'com.synclab.job': jobId } });
 
     try {
-      const prepared = await this.runPhase(
-        'prepare',
-        volumeName,
-        buildPhaseEnv('prepare', params, 1),
-      );
+      const prepared = await runPhase('prepare', volumeName, buildPhaseEnv('prepare', params, 1));
       await onSteps(prepared.steps);
       if (!prepared.ok) {
         return { ok: false, error: prepared.error ?? 'sandbox phase "prepare" failed' };
@@ -127,7 +149,7 @@ export class DockerSandboxService {
       // Repository code can write to the volume from install on, so what
       // validate compares the migrated tree against is recorded now. Later
       // validate runs trust that file only while it matches this digest.
-      const validateBaseline = await this.runPhase('validate', volumeName, {
+      const validateBaseline = await runPhase('validate', volumeName, {
         ...buildPhaseEnv('validate', params, 1),
         VALIDATE_BASELINE: 'true',
       });
@@ -143,11 +165,7 @@ export class DockerSandboxService {
         return { ok: false, error: 'sandbox phase "validate" did not report its baseline digest' };
       }
 
-      const installed = await this.runPhase(
-        'install',
-        volumeName,
-        buildPhaseEnv('install', params, 1),
-      );
+      const installed = await runPhase('install', volumeName, buildPhaseEnv('install', params, 1));
       await onSteps(installed.steps);
       if (!installed.ok) {
         return { ok: false, error: installed.error ?? 'sandbox phase "install" failed' };
@@ -155,7 +173,7 @@ export class DockerSandboxService {
 
       // Without this, a suite that was already failing reads as a migration
       // the model got wrong, and every refactor attempt is spent on it.
-      const baseline = await this.runPhase('test', volumeName, {
+      const baseline = await runPhase('test', volumeName, {
         ...buildPhaseEnv('test', params, 1),
         TEST_BASELINE: 'true',
       });
@@ -169,11 +187,7 @@ export class DockerSandboxService {
 
       // An API change names a minimum SDK release. Upgrade installs it only when the installed one is older.
       if (params.migration.kind === 'dependency' || params.migration.sdk) {
-        const upgraded = await this.runPhase(
-          'upgrade',
-          volumeName,
-          buildPhaseEnv('upgrade', params, 1),
-        );
+        const upgraded = await runPhase('upgrade', volumeName, buildPhaseEnv('upgrade', params, 1));
         await onSteps(upgraded.steps);
         if (!upgraded.ok) {
           return { ok: false, error: upgraded.error ?? 'sandbox phase "upgrade" failed' };
@@ -186,7 +200,7 @@ export class DockerSandboxService {
       let lastError: string | undefined;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const refactored = await this.runPhase(
+        const refactored = await runPhase(
           'refactor',
           volumeName,
           buildPhaseEnv('refactor', params, attempt),
@@ -200,11 +214,7 @@ export class DockerSandboxService {
           };
         }
 
-        const tested = await this.runPhase(
-          'test',
-          volumeName,
-          buildPhaseEnv('test', params, attempt),
-        );
+        const tested = await runPhase('test', volumeName, buildPhaseEnv('test', params, attempt));
         await onSteps(tested.steps);
 
         if (!tested.ok) {
@@ -215,7 +225,7 @@ export class DockerSandboxService {
 
         // The suite passing is not enough: validate checks the migrated tree
         // and, on failure, leaves its reason where the next refactor reads it.
-        const validated = await this.runPhase('validate', volumeName, {
+        const validated = await runPhase('validate', volumeName, {
           ...buildPhaseEnv('validate', params, attempt),
           VALIDATE_BASELINE_DIGEST: validateBaselineDigest,
         });
@@ -236,7 +246,8 @@ export class DockerSandboxService {
         };
       }
 
-      const published = await this.runPhase('publish', volumeName, {
+      await beforePublish();
+      const published = await runPhase('publish', volumeName, {
         ...buildPhaseEnv('publish', params, maxAttempts),
         BASE_SHA: baseSha,
       });
@@ -370,7 +381,9 @@ export class DockerSandboxService {
     phase: SandboxPhase,
     volumeName: string,
     env: Record<string, string>,
+    signal?: AbortSignal,
   ): Promise<PhaseResult> {
+    signal?.throwIfAborted();
     const started = performance.now();
     let created = false;
     const container = await this.docker
@@ -391,7 +404,12 @@ export class DockerSandboxService {
         await this.metrics?.recordCreation((performance.now() - started) / 1000, created);
       });
 
+    const abort = () => {
+      void container.remove({ force: true }).catch(() => undefined);
+    };
+    signal?.addEventListener('abort', abort, { once: true });
     try {
+      signal?.throwIfAborted();
       // Attaching before start avoids the race where output is produced before
       // the log stream is connected.
       const stream = await container.attach({ stream: true, stdout: true, stderr: true });
@@ -412,6 +430,7 @@ export class DockerSandboxService {
         stream.on('close', resolve);
       });
 
+      signal?.throwIfAborted();
       await container.start();
       const exitCode = await this.waitWithTimeout(container, phase);
       await streamClosed;
@@ -435,6 +454,7 @@ export class DockerSandboxService {
         steps: [{ step, output: logs.trim(), exitCode }],
       };
     } finally {
+      signal?.removeEventListener('abort', abort);
       await container
         .remove({ force: true })
         .catch((error: unknown) =>

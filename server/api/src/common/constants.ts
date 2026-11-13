@@ -38,6 +38,8 @@ export const MIGRATION_JOB_OPTIONS = {
 export const JobStatus = {
   QUEUED: 'QUEUED',
   IN_PROGRESS: 'IN_PROGRESS',
+  PUBLISHING: 'PUBLISHING',
+  CANCELLED: 'CANCELLED',
   COMPLETED: 'COMPLETED',
   FAILED: 'FAILED',
 } as const;
