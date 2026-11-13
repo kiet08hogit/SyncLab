@@ -59,11 +59,15 @@ async function Overview({ searchParams }: Pick<PageProps<"/dashboard">, "searchP
   const rawPage = Number(first(params.page) ?? 1);
   const page = Number.isSafeInteger(rawPage) && rawPage > 0 && rawPage <= 40_000 ? rawPage : 1;
   const pageSize = 25;
-  const [rows, counts, running] = await Promise.all([
+  const [rows, counts, inProgress, publishing] = await Promise.all([
     getJobs({ status, repository, query, limit: pageSize + 1, offset: (page - 1) * pageSize }),
     getStatusCounts(),
     getJobs({ status: "IN_PROGRESS" }),
+    getJobs({ status: "PUBLISHING" }),
   ]);
+  const running = [...inProgress, ...publishing].sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
+  );
 
   const jobs = rows.slice(0, pageSize);
   const hasNext = rows.length > pageSize;

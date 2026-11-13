@@ -376,7 +376,11 @@ describe('MigrationProcessor', () => {
 
       expect(sandbox.run).not.toHaveBeenCalled();
       expect(prisma.migrationJob.update).toHaveBeenCalledWith({
-        where: { id: 'job-1' },
+        where: {
+          id: 'job-1',
+          runToken: undefined,
+          status: { in: [JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+        },
         data: {
           status: JobStatus.FAILED,
           errorMessage: expect.stringMatching(/both the package and the version/) as unknown,
@@ -508,6 +512,185 @@ describe('MigrationProcessor', () => {
         },
         data: { status: JobStatus.FAILED, errorMessage: 'model rate limited' },
       });
+    });
+  });
+
+  describe('a lost lock', () => {
+    const ownedWhere = {
+      id: 'job-1',
+      runToken: 'token-1',
+      status: { in: [JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+    };
+
+    function attempt(attemptsMade: number) {
+      return {
+        data: { jobId: 'job-1', repoUrl: '' },
+        attemptsMade,
+        opts: { attempts: 3 },
+      } as never;
+    }
+
+    function processorFor(signal: AbortSignal, row: { status: string; runToken: string | null }) {
+      const prisma = {
+        withJobLock: jest.fn((_id: string, run: (next: AbortSignal) => Promise<void>) =>
+          run(signal),
+        ),
+        migrationJob: {
+          update: jest.fn().mockResolvedValue(undefined),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          findUniqueOrThrow: jest.fn().mockResolvedValue(row),
+        },
+        executionLog: { createMany: jest.fn().mockResolvedValue(undefined) },
+        breakingChange: { findMany: jest.fn().mockResolvedValue([]) },
+      };
+      const sandbox = {
+        cleanupRun: jest.fn().mockResolvedValue(undefined),
+        ensureImage: jest.fn().mockResolvedValue(undefined),
+        run: jest.fn().mockResolvedValue({ ok: true }),
+      };
+      const processor = new MigrationProcessor(
+        prisma as never,
+        sandbox as never,
+        { getInstallationToken: jest.fn().mockResolvedValue('token') } as never,
+        { get: jest.fn().mockReturnValue({ apiKey: 'key', provider: 'anthropic' }) } as never,
+      );
+      return { processor, prisma, sandbox };
+    }
+
+    function claimed(status: string) {
+      return {
+        kind: 'claimed' as const,
+        record: {
+          kind: 'dependency',
+          status,
+          runToken: 'token-1',
+          dependencyName: 'widgets',
+          targetVersion: 'v2.0.0',
+          repository: { fullName: 'acme/widgets', installationId: 1n },
+        },
+      } as never;
+    }
+
+    it('fails a still-queued job when the lock drops before claim on the last attempt', async () => {
+      const controller = new AbortController();
+      controller.abort(new Error('lock session lost'));
+      jest.mocked(claimMigrationJob).mockClear();
+      const { processor, prisma, sandbox } = processorFor(controller.signal, {
+        status: JobStatus.QUEUED,
+        runToken: null,
+      });
+
+      await expect(processor.process(attempt(2))).rejects.toThrow('lock session lost');
+
+      expect(claimMigrationJob).not.toHaveBeenCalled();
+      expect(sandbox.run).not.toHaveBeenCalled();
+      expect(prisma.migrationJob.update).not.toHaveBeenCalled();
+      expect(prisma.migrationJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'job-1', status: JobStatus.QUEUED },
+        data: { status: JobStatus.FAILED, errorMessage: 'lock session lost' },
+      });
+    });
+
+    it('leaves the queued job alone when BullMQ will retry the attempt', async () => {
+      const controller = new AbortController();
+      controller.abort(new Error('lock session lost'));
+      jest.mocked(claimMigrationJob).mockClear();
+      const { processor, prisma } = processorFor(controller.signal, {
+        status: JobStatus.QUEUED,
+        runToken: null,
+      });
+
+      await expect(processor.process(attempt(0))).rejects.toThrow('lock session lost');
+
+      expect(prisma.migrationJob.updateMany).not.toHaveBeenCalled();
+      expect(prisma.migrationJob.update).not.toHaveBeenCalled();
+    });
+
+    it('keeps an owned in-progress job queued while attempts remain', async () => {
+      const controller = new AbortController();
+      jest.mocked(claimMigrationJob).mockImplementation(async () => {
+        controller.abort(new Error('lock session lost'));
+        return claimed(JobStatus.IN_PROGRESS);
+      });
+      const { processor, prisma } = processorFor(controller.signal, {
+        status: JobStatus.IN_PROGRESS,
+        runToken: 'token-1',
+      });
+
+      await expect(processor.process(attempt(0))).rejects.toThrow('lock session lost');
+
+      expect(prisma.migrationJob.update).toHaveBeenCalledWith({
+        where: ownedWhere,
+        data: { status: JobStatus.QUEUED, errorMessage: 'lock session lost' },
+      });
+      expect(prisma.migrationJob.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('keeps publication recovery in place when the lock drops before reconciliation', async () => {
+      const controller = new AbortController();
+      jest.mocked(claimMigrationJob).mockImplementation(async () => {
+        controller.abort(new Error('lock session lost'));
+        return claimed(JobStatus.PUBLISHING);
+      });
+      const { processor, prisma } = processorFor(controller.signal, {
+        status: JobStatus.PUBLISHING,
+        runToken: 'token-1',
+      });
+
+      await expect(processor.process(attempt(0))).rejects.toThrow('lock session lost');
+
+      expect(prisma.migrationJob.update).toHaveBeenCalledWith({
+        where: ownedWhere,
+        data: { status: JobStatus.PUBLISHING, errorMessage: 'lock session lost' },
+      });
+    });
+
+    it('fails an owned job when the lock drops during the sandbox on the last attempt', async () => {
+      const controller = new AbortController();
+      jest.mocked(claimMigrationJob).mockResolvedValue(claimed(JobStatus.IN_PROGRESS));
+      const { processor, prisma, sandbox } = processorFor(controller.signal, {
+        status: JobStatus.IN_PROGRESS,
+        runToken: 'token-1',
+      });
+      sandbox.run.mockImplementation(async () => {
+        controller.abort(new Error('lock session lost'));
+        throw new Error('lock session lost');
+      });
+
+      await expect(processor.process(attempt(2))).rejects.toThrow('lock session lost');
+
+      expect(prisma.migrationJob.update).toHaveBeenCalledWith({
+        where: ownedWhere,
+        data: { status: JobStatus.FAILED, errorMessage: 'lock session lost' },
+      });
+    });
+
+    it('does not overwrite a cancelled job or another owner', async () => {
+      const cancelledSignal = new AbortController();
+      jest.mocked(claimMigrationJob).mockImplementation(async () => {
+        cancelledSignal.abort(new Error('lock session lost'));
+        return claimed(JobStatus.IN_PROGRESS);
+      });
+      const cancelled = processorFor(cancelledSignal.signal, {
+        status: JobStatus.CANCELLED,
+        runToken: 'token-1',
+      });
+
+      await expect(cancelled.processor.process(attempt(2))).rejects.toThrow('lock session lost');
+      expect(cancelled.prisma.migrationJob.update).not.toHaveBeenCalled();
+
+      const supersededSignal = new AbortController();
+      jest.mocked(claimMigrationJob).mockImplementation(async () => {
+        supersededSignal.abort(new Error('lock session lost'));
+        return claimed(JobStatus.IN_PROGRESS);
+      });
+      const superseded = processorFor(supersededSignal.signal, {
+        status: JobStatus.IN_PROGRESS,
+        runToken: 'token-2',
+      });
+
+      await expect(superseded.processor.process(attempt(2))).rejects.toThrow('lock session lost');
+      expect(superseded.prisma.migrationJob.update).not.toHaveBeenCalled();
     });
   });
 });

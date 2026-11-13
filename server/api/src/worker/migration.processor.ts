@@ -21,7 +21,7 @@ import { requiredSdk } from '../impact/required-sdk';
 import type { SandboxJobParams, StepLog } from './sandbox/sandbox.types';
 import { buildValidationContext } from './sandbox/validation-context';
 import { REMOVAL_KINDS, type RescanChange } from './sandbox/validation-context/rescan';
-import { claimMigrationJob, type JobWithRepository } from './claim-job';
+import { claimMigrationJob, type ClaimResult, type JobWithRepository } from './claim-job';
 
 function slug(value: string): string {
   return value
@@ -60,7 +60,6 @@ export class MigrationProcessor extends WorkerHost {
       });
       if (previous.runToken)
         await this.sandbox.cleanupRun(`${job.data.jobId}-${previous.runToken}`);
-      signal.throwIfAborted();
       await this.processLocked(job, signal, client);
     });
   }
@@ -72,22 +71,27 @@ export class MigrationProcessor extends WorkerHost {
   ): Promise<void> {
     const { jobId } = job.data;
 
-    const claimed = await claimMigrationJob(this.prisma, jobId, client);
-    signal.throwIfAborted();
-    if (claimed.kind === 'skipped') {
-      await this.log(jobId, [
-        {
-          step: LogStep.SKIPPED,
-          output: `Job is already terminal${claimed.pullRequestUrl ? ` (${claimed.pullRequestUrl})` : ''}.`,
-        },
-      ]);
-      return;
-    }
-
-    const record = claimed.record;
-    let publicationReconciled = record.status !== JobStatus.PUBLISHING;
+    let claimed: ClaimResult | undefined;
+    let publicationReconciled = true;
 
     try {
+      signal.throwIfAborted();
+      claimed = await claimMigrationJob(this.prisma, jobId, client);
+      if (claimed.kind === 'skipped') {
+        signal.throwIfAborted();
+        await this.log(jobId, [
+          {
+            step: LogStep.SKIPPED,
+            output: `Job is already terminal${claimed.pullRequestUrl ? ` (${claimed.pullRequestUrl})` : ''}.`,
+          },
+        ]);
+        return;
+      }
+
+      const record = claimed.record;
+      publicationReconciled = record.status !== JobStatus.PUBLISHING;
+      signal.throwIfAborted();
+
       const token = await this.githubToken.getInstallationToken(record.repository.installationId);
       if (record.status === JobStatus.PUBLISHING) {
         const branch = await this.publicationBranch(record);
@@ -187,10 +191,19 @@ export class MigrationProcessor extends WorkerHost {
         },
       });
     } catch (error: unknown) {
-      if (signal.aborted) throw error;
+      if (claimed?.kind !== 'claimed') {
+        if (signal.aborted && claimed?.kind !== 'skipped') {
+          await this.failFinalQueuedAbort(job, error);
+        }
+        throw error;
+      }
+      const record = claimed.record;
       const message = error instanceof Error ? error.message : String(error);
       const current = await this.prisma.migrationJob.findUniqueOrThrow({ where: { id: jobId } });
-      if (current.status === JobStatus.CANCELLED || current.runToken !== record.runToken) return;
+      if (current.status === JobStatus.CANCELLED || current.runToken !== record.runToken) {
+        if (signal.aborted) throw error;
+        return;
+      }
       await this.fail(
         jobId,
         record.runToken,
@@ -371,6 +384,22 @@ export class MigrationProcessor extends WorkerHost {
       await this.log(jobId, [{ step: LogStep.FAILED, output: message }]);
     } catch (error: unknown) {
       this.logger.error(`Could not record failure for job ${jobId}: ${String(error)}`);
+    }
+  }
+
+  private async failFinalQueuedAbort(job: Job<MigrationJobData>, error: unknown): Promise<void> {
+    if (willRetry(job, error)) return;
+    const message = error instanceof Error ? error.message : String(error);
+    try {
+      const { count } = await this.prisma.migrationJob.updateMany({
+        where: { id: job.data.jobId, status: JobStatus.QUEUED },
+        data: { status: JobStatus.FAILED, errorMessage: message },
+      });
+      if (count) await this.log(job.data.jobId, [{ step: LogStep.FAILED, output: message }]);
+    } catch (recordError: unknown) {
+      this.logger.error(
+        `Could not record failure for job ${job.data.jobId}: ${String(recordError)}`,
+      );
     }
   }
 }
