@@ -54,6 +54,7 @@ export interface MigrationJobSummary extends MigrationJobOut {
 
 export interface MigrationJobDetail extends MigrationJobOut {
   canCancel: boolean;
+  canRestart: boolean;
   executionLogs: Array<{
     id: string;
     jobId: string;
@@ -158,7 +159,7 @@ export class MigrationQueriesService {
             }
           : {}),
       },
-      omit: { runToken: true },
+      omit: { runToken: true, restartToken: true },
       include: {
         repository: true,
         breakingChange: CHANGE_INCLUDE,
@@ -203,7 +204,7 @@ export class MigrationQueriesService {
   async findDetail(caller: Caller, id: string): Promise<MigrationJobDetail | null> {
     const job = await this.prisma.migrationJob.findFirst({
       where: { id, repository: scope(caller) },
-      omit: { runToken: true },
+      omit: { runToken: true, restartToken: true },
       include: {
         repository: true,
         breakingChange: CHANGE_INCLUDE,
@@ -216,6 +217,11 @@ export class MigrationQueriesService {
 
     return {
       ...job,
+      canRestart:
+        job.status === JobStatus.CANCELLED &&
+        !job.publicationPending &&
+        (caller.kind === 'service' ||
+          caller.repositories.get(job.repository.githubRepoId)?.canManageJobs === true),
       canCancel:
         !job.publicationPending &&
         (job.status === JobStatus.QUEUED || job.status === JobStatus.IN_PROGRESS) &&

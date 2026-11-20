@@ -21,14 +21,13 @@ import { requiredSdk } from '../impact/required-sdk';
 import type { SandboxJobParams, StepLog } from './sandbox/sandbox.types';
 import { buildValidationContext } from './sandbox/validation-context';
 import { REMOVAL_KINDS, type RescanChange } from './sandbox/validation-context/rescan';
-import { claimMigrationJob, type ClaimResult, type JobWithRepository } from './claim-job';
-
-function slug(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
+import { migrationBranch } from './migration-branch';
+import {
+  claimMigrationJob,
+  ClaimAttemptError,
+  type ClaimResult,
+  type JobWithRepository,
+} from './claim-job';
 
 /** Mirrors BullMQ's own decision: it retries until attempts run out, unless told not to. */
 function willRetry(job: Job<MigrationJobData>, error: unknown): boolean {
@@ -55,11 +54,6 @@ export class MigrationProcessor extends WorkerHost {
 
   async process(job: Job<MigrationJobData>): Promise<void> {
     await this.prisma.withJobLock(job.data.jobId, async (signal, client) => {
-      const previous = await this.prisma.migrationJob.findUniqueOrThrow({
-        where: { id: job.data.jobId },
-      });
-      if (previous.runToken)
-        await this.sandbox.cleanupRun(`${job.data.jobId}-${previous.runToken}`);
       await this.processLocked(job, signal, client);
     });
   }
@@ -67,16 +61,22 @@ export class MigrationProcessor extends WorkerHost {
   private async processLocked(
     job: Job<MigrationJobData>,
     signal: AbortSignal,
-    client?: Client,
+    client: Client,
   ): Promise<void> {
     const { jobId } = job.data;
 
     let claimed: ClaimResult | undefined;
+    let previousToken: string | null | undefined;
     let publicationReconciled = true;
 
     try {
       signal.throwIfAborted();
-      claimed = await claimMigrationJob(this.prisma, jobId, client);
+      const previous = await this.prisma.migrationJob.findUniqueOrThrow({ where: { id: jobId } });
+      if ((previous.restartToken ?? null) !== (job.data.restartToken ?? null)) return;
+      previousToken = previous.runToken;
+      if (previous.runToken) await this.sandbox.cleanupRun(`${jobId}-${previous.runToken}`);
+      signal.throwIfAborted();
+      claimed = await claimMigrationJob(this.prisma, jobId, client, job.data.restartToken ?? null);
       if (claimed.kind === 'skipped') {
         signal.throwIfAborted();
         await this.log(jobId, [
@@ -146,7 +146,10 @@ export class MigrationProcessor extends WorkerHost {
       const checkCancellation = async () => {
         signal.throwIfAborted();
         const current = await this.prisma.migrationJob.findUniqueOrThrow({ where: { id: jobId } });
-        if (current.status === JobStatus.CANCELLED || current.runToken !== record.runToken)
+        if (
+          (current.status !== JobStatus.IN_PROGRESS && current.status !== JobStatus.PUBLISHING) ||
+          current.runToken !== record.runToken
+        )
           throw new UnrecoverableError('Migration cancelled');
       };
       await checkCancellation();
@@ -192,15 +195,31 @@ export class MigrationProcessor extends WorkerHost {
       });
     } catch (error: unknown) {
       if (claimed?.kind !== 'claimed') {
-        if (signal.aborted && claimed?.kind !== 'skipped') {
-          await this.failFinalQueuedAbort(job, error);
+        if (error instanceof ClaimAttemptError) {
+          await this.fail(
+            jobId,
+            error.runToken,
+            error.message,
+            willRetry(job, error.cause),
+            error.publicationUncertain,
+          );
+          // SQL may also have rejected before committing. This second write is
+          // fenced by the old ownership and delivery generation, so only that outcome matches.
+          await this.failFinalUnclaimedAttempt(job, error, signal, previousToken);
+          throw error;
+        }
+        if (claimed?.kind !== 'skipped') {
+          await this.failFinalUnclaimedAttempt(job, error, signal, previousToken);
         }
         throw error;
       }
       const record = claimed.record;
       const message = error instanceof Error ? error.message : String(error);
       const current = await this.prisma.migrationJob.findUniqueOrThrow({ where: { id: jobId } });
-      if (current.status === JobStatus.CANCELLED || current.runToken !== record.runToken) {
+      if (
+        (current.status !== JobStatus.IN_PROGRESS && current.status !== JobStatus.PUBLISHING) ||
+        current.runToken !== record.runToken
+      ) {
         if (signal.aborted) throw error;
         return;
       }
@@ -216,16 +235,12 @@ export class MigrationProcessor extends WorkerHost {
   }
 
   private async publicationBranch(record: JobWithRepository): Promise<string> {
-    if (record.kind === MigrationKind.DEPENDENCY)
-      return `synclab/${slug(record.dependencyName ?? '')}-${slug(record.targetVersion ?? '')}`;
+    if (record.kind === MigrationKind.DEPENDENCY) return migrationBranch(record);
     const change = await this.prisma.breakingChange.findUniqueOrThrow({
       where: { id: record.breakingChangeId! },
       include: { provider: true },
     });
-    const subject = slug(change.field ?? change.operation ?? change.kind)
-      .slice(0, 60)
-      .replace(/-+$/, '');
-    return `synclab/api-${change.provider.slug}-${subject}-${change.id.slice(0, 8)}`;
+    return migrationBranch(record, change);
   }
 
   /**
@@ -245,7 +260,7 @@ export class MigrationProcessor extends WorkerHost {
           dependencyName: record.dependencyName,
           targetVersion: record.targetVersion,
         },
-        branchName: `synclab/${slug(record.dependencyName)}-${slug(record.targetVersion)}`,
+        branchName: migrationBranch(record),
       };
     }
 
@@ -278,9 +293,6 @@ export class MigrationProcessor extends WorkerHost {
       );
     }
 
-    const subject = slug(change.field ?? change.operation ?? change.kind)
-      .slice(0, 60)
-      .replace(/-+$/, '');
     if (
       (record.dependencyName && !record.targetVersion) ||
       (!record.dependencyName && record.targetVersion)
@@ -312,7 +324,7 @@ export class MigrationProcessor extends WorkerHost {
         },
         files: impact.files,
       },
-      branchName: `synclab/api-${change.provider.slug}-${subject}-${change.id.slice(0, 8)}`,
+      branchName: migrationBranch(record, change),
     };
   }
 
@@ -387,12 +399,26 @@ export class MigrationProcessor extends WorkerHost {
     }
   }
 
-  private async failFinalQueuedAbort(job: Job<MigrationJobData>, error: unknown): Promise<void> {
+  private async failFinalUnclaimedAttempt(
+    job: Job<MigrationJobData>,
+    error: unknown,
+    signal: AbortSignal,
+    previousToken: string | null | undefined,
+  ): Promise<void> {
     if (willRetry(job, error)) return;
     const message = error instanceof Error ? error.message : String(error);
     try {
       const { count } = await this.prisma.migrationJob.updateMany({
-        where: { id: job.data.jobId, status: JobStatus.QUEUED },
+        where: {
+          id: job.data.jobId,
+          restartToken: job.data.restartToken ?? null,
+          status: { in: [JobStatus.QUEUED, JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+          ...(previousToken !== undefined
+            ? { runToken: previousToken }
+            : signal.aborted
+              ? { runToken: null }
+              : {}),
+        },
         data: { status: JobStatus.FAILED, errorMessage: message },
       });
       if (count) await this.log(job.data.jobId, [{ step: LogStep.FAILED, output: message }]);

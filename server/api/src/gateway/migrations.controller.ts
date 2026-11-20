@@ -150,6 +150,12 @@ export class MigrationsController {
     });
   }
 
+  @Post(':id/restart')
+  @HttpCode(HttpStatus.ACCEPTED)
+  restartMigration(@CurrentCaller() caller: Caller, @Param('id', ParseUUIDPipe) id: string) {
+    return this.migrationJobs.restart(caller, id);
+  }
+
   @Post(':id/cancel')
   @HttpCode(HttpStatus.OK)
   cancelMigration(@CurrentCaller() caller: Caller, @Param('id', ParseUUIDPipe) id: string) {

@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
+import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -87,6 +88,76 @@ export class MigrationJobsService {
     });
   }
 
+  /** Only an explicit user action restarts cancellation; automatic triggers remain deduplicated. */
+  async restart(caller: Caller, id: string) {
+    const restartToken = randomUUID();
+    const where = {
+      id,
+      repository:
+        caller.kind === 'service'
+          ? {}
+          : {
+              githubRepoId: {
+                in: [...caller.repositories.values()]
+                  .filter((repo) => repo.canManageJobs)
+                  .map((repo) => repo.githubRepoId),
+              },
+            },
+    };
+    const result = await this.prisma.$transaction(async (tx) => {
+      const job = await tx.migrationJob.findFirst({ where, include: { repository: true } });
+      if (!job) throw new NotFoundException(`Migration job ${id} was not found`);
+      if (job.status === JobStatus.QUEUED || job.status === JobStatus.IN_PROGRESS)
+        return { job, queued: false };
+      if (job.status !== JobStatus.CANCELLED || job.publicationPending)
+        throw new ConflictException('Only a cancelled migration can be restarted.');
+      const { count } = await tx.migrationJob.updateMany({
+        where: { ...where, status: JobStatus.CANCELLED, publicationPending: false },
+        // QUEUED invalidates active work; retain its token so a replacement can clean up orphan phases.
+        data: { status: JobStatus.QUEUED, errorMessage: null, restartToken },
+      });
+      if (count)
+        await tx.executionLog.create({
+          data: {
+            jobId: id,
+            step: 'RESTARTED',
+            output: 'Migration manually restarted. Earlier attempts remain in this history.',
+          },
+        });
+      const current = count
+        ? job
+        : await tx.migrationJob.findFirstOrThrow({ where, include: { repository: true } });
+      return { job: current, queued: count > 0 };
+    });
+    if (result.queued) {
+      try {
+        await this.migrationQueue.add(
+          MIGRATION_JOB_NAME,
+          {
+            jobId: id,
+            repoUrl: `https://github.com/${result.job.repository.fullName}.git`,
+            restartToken,
+          },
+          MIGRATION_JOB_OPTIONS,
+        );
+      } catch (error) {
+        await this.prisma.migrationJob.updateMany({
+          where: { id, status: JobStatus.QUEUED, restartToken },
+          data: {
+            status: JobStatus.CANCELLED,
+            errorMessage: 'Could not queue restart. Try again.',
+          },
+        });
+        throw error;
+      }
+    }
+    return {
+      id,
+      status: result.queued ? JobStatus.QUEUED : result.job.status,
+      queued: result.queued,
+    };
+  }
+
   async enqueue(input: EnqueueMigrationInput): Promise<EnqueueMigrationResult> {
     const repo = await this.prisma.repository.upsert({
       where: { githubRepoId: input.githubRepoId },
@@ -134,6 +205,7 @@ export class MigrationJobsService {
 
     const jobData: MigrationJobData = {
       jobId: job.id,
+      ...(job.restartToken ? { restartToken: job.restartToken } : {}),
       repoUrl: input.repoUrl,
     };
 
@@ -144,8 +216,8 @@ export class MigrationJobsService {
     } catch (error: unknown) {
       // A row left QUEUED with nothing in the queue would make every later
       // trigger skip it, so mark it FAILED to keep it retryable.
-      await this.prisma.migrationJob.update({
-        where: { id: job.id },
+      await this.prisma.migrationJob.updateMany({
+        where: { id: job.id, status: JobStatus.QUEUED, restartToken: job.restartToken ?? null },
         data: { status: JobStatus.FAILED, errorMessage: `Could not queue job: ${String(error)}` },
       });
       throw error;

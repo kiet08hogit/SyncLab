@@ -5,6 +5,7 @@ export const JOB_STATUSES = ["QUEUED", "IN_PROGRESS", "COMPLETED", "FAILED", "CA
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
 export type LogStep =
+  | "RESTARTED"
   | "CANCELLED"
   | "STARTED"
   | "CLONE"
@@ -98,6 +99,7 @@ export interface JobWithRepository extends MigrationJob {
 
 export interface JobDetail extends JobWithRepository {
   canCancel?: boolean;
+  canRestart?: boolean;
   executionLogs: ExecutionLog[];
 }
 

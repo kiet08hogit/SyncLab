@@ -59,6 +59,10 @@ export async function listJobs(
   return json(await request(token, `/migrations?${search}`));
 }
 
+export async function restartMigration(token: string, id: string): Promise<void> {
+  await json(await request(token, `/migrations/${encodeURIComponent(id)}/restart`, { method: "POST" }));
+}
+
 export async function cancelMigration(token: string, id: string): Promise<void> {
   await json(await request(token, `/migrations/${encodeURIComponent(id)}/cancel`, { method: "POST" }));
 }

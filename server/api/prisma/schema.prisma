@@ -34,6 +34,7 @@ model MigrationJob {
   breakingChangeId String?       @map("breaking_change_id") @db.Uuid
   status          String         @default("QUEUED") @db.VarChar(50)
   publicationPending Boolean     @default(false) @map("publication_pending")
+  restartToken    String?        @map("restart_token") @db.Uuid
   runToken        String?        @map("run_token") @db.Uuid
   attemptsStarted Int            @default(0) @map("attempts_started")
   pullRequestUrl  String?        @map("pull_request_url") @db.VarChar(255)

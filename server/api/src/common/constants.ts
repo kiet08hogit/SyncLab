@@ -69,6 +69,8 @@ export const LogStep = {
 export type LogStep = (typeof LogStep)[keyof typeof LogStep];
 
 export interface MigrationJobData {
+  /** Fences deliveries and failure writes from earlier manual restarts. */
+  restartToken?: string;
   jobId: string;
   repoUrl: string;
 }

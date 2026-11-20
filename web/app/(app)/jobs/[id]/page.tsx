@@ -48,7 +48,7 @@ async function JobDetailView({ params }: Pick<PageProps<"/jobs/[id]">, "params">
   // retried. Retrying starts the same dependency migration again, which an
   // API change has no trigger for.
   const canRetry =
-    job.status === "FAILED" && job.kind === "dependency" && !isSampleJob(job.id) && (await isLive());
+    ((job.status === "FAILED" && job.kind === "dependency") || job.canRestart === true) && !isSampleJob(job.id) && (await isLive());
   const duration = latestRunDuration(job);
   const title = jobTitle(job);
   const change = job.kind === "api_change" ? job.breakingChange : null;
@@ -125,7 +125,7 @@ async function JobDetailView({ params }: Pick<PageProps<"/jobs/[id]">, "params">
           </dl>
         </div>
         {job.canCancel === true && !isSampleJob(job.id) && (await isLive()) && <CancelButton jobId={job.id} />}
-        {canRetry && <RetryButton jobId={job.id} />}
+        {canRetry && <RetryButton jobId={job.id} restart={job.status === "CANCELLED"} />}
         {job.pullRequestUrl && (
           <Button asChild className="w-fit">
             <a href={job.pullRequestUrl} target="_blank" rel="noreferrer">
@@ -151,8 +151,8 @@ async function JobDetailView({ params }: Pick<PageProps<"/jobs/[id]">, "params">
         <div><dt className="text-muted-foreground">Migration type</dt><dd className="mt-1">{job.kind === "api_change" ? "API change" : "Dependency update"}</dd></div>
         <div><dt className="text-muted-foreground">Attempts started</dt><dd className="mt-1 tabular-nums">{job.attemptsStarted ?? job.executionLogs.filter((log) => log.step === "STARTED").length}</dd></div>
       </dl>
-      {job.status === "CANCELLED" && <p role="status" className="text-sm text-muted-foreground">Migration cancelled. An active phase may still be finishing before cleanup.</p>}
-      {job.status === "PUBLISHING" && <p role="status" className="text-sm text-muted-foreground">Publishing the pull request. Cancellation is no longer available.</p>}
+      {job.status === "CANCELLED" && <p role="status" className="text-sm text-muted-foreground">Migration cancelled. An active phase may still be finishing before cleanup. Use Restart migration to run it again; automatic triggers leave it cancelled.</p>}
+      {job.status === "PUBLISHING" && <p role="status" className="text-sm text-muted-foreground">Publication or recovery is in progress. The pipeline shows the current stage; cancellation is no longer available.</p>}
       <section aria-labelledby="pipeline-heading" className="corner-mark flex flex-col gap-5 border bg-card p-5 sm:p-6">
         <h2 id="pipeline-heading" className="label-mono text-muted-foreground">
           Pipeline

@@ -1,9 +1,12 @@
 import { UnrecoverableError } from 'bullmq';
 import { JobStatus } from '../common/constants';
-import { claimMigrationJob } from './claim-job';
+import { claimMigrationJob, ClaimAttemptError } from './claim-job';
 import { MigrationProcessor } from './migration.processor';
 
-jest.mock('./claim-job');
+jest.mock('./claim-job', () => ({
+  ...jest.requireActual<object>('./claim-job'),
+  claimMigrationJob: jest.fn(),
+}));
 
 describe('MigrationProcessor', () => {
   it('takes its concurrency from configuration().worker.concurrency', () => {
@@ -33,8 +36,9 @@ describe('MigrationProcessor', () => {
     } as never);
 
     const prisma = {
-      withJobLock: jest.fn((_id: string, run: (signal: AbortSignal) => Promise<void>) =>
-        run(new AbortController().signal),
+      withJobLock: jest.fn(
+        (_id: string, run: (signal: AbortSignal, client: never) => Promise<void>) =>
+          run(new AbortController().signal, {} as never),
       ),
       migrationJob: {
         update: jest.fn().mockResolvedValue(undefined),
@@ -111,8 +115,9 @@ describe('MigrationProcessor', () => {
       } as never);
 
       const prisma = {
-        withJobLock: jest.fn((_id: string, run: (signal: AbortSignal) => Promise<void>) =>
-          run(new AbortController().signal),
+        withJobLock: jest.fn(
+          (_id: string, run: (signal: AbortSignal, client: never) => Promise<void>) =>
+            run(new AbortController().signal, {} as never),
         ),
         migrationJob: {
           update: jest.fn().mockResolvedValue(undefined),
@@ -152,7 +157,7 @@ describe('MigrationProcessor', () => {
 
     it('reconciles a published PR before migration validation or model calls on recovery', async () => {
       const { processor, prisma, sandbox, job } = setup();
-      const claim = await jest.mocked(claimMigrationJob)({} as never, 'job-1');
+      const claim = await jest.mocked(claimMigrationJob)({} as never, 'job-1', {} as never);
       if (claim.kind !== 'claimed') throw new Error('expected claim');
       jest
         .mocked(claimMigrationJob)
@@ -182,7 +187,7 @@ describe('MigrationProcessor', () => {
 
     it('keeps publication recovery closed to cancellation on a transient reconciliation failure', async () => {
       const { processor, prisma, sandbox } = setup();
-      const claim = await jest.mocked(claimMigrationJob)({} as never, 'job-1');
+      const claim = await jest.mocked(claimMigrationJob)({} as never, 'job-1', {} as never);
       if (claim.kind !== 'claimed') throw new Error('expected claim');
       jest
         .mocked(claimMigrationJob)
@@ -448,8 +453,9 @@ describe('MigrationProcessor', () => {
       } as never);
 
       const prisma = {
-        withJobLock: jest.fn((_id: string, run: (signal: AbortSignal) => Promise<void>) =>
-          run(new AbortController().signal),
+        withJobLock: jest.fn(
+          (_id: string, run: (signal: AbortSignal, client: never) => Promise<void>) =>
+            run(new AbortController().signal, {} as never),
         ),
         migrationJob: {
           update: jest.fn().mockResolvedValue(undefined),
@@ -532,8 +538,9 @@ describe('MigrationProcessor', () => {
 
     function processorFor(signal: AbortSignal, row: { status: string; runToken: string | null }) {
       const prisma = {
-        withJobLock: jest.fn((_id: string, run: (next: AbortSignal) => Promise<void>) =>
-          run(signal),
+        withJobLock: jest.fn(
+          (_id: string, run: (next: AbortSignal, client: never) => Promise<void>) =>
+            run(signal, {} as never),
         ),
         migrationJob: {
           update: jest.fn().mockResolvedValue(undefined),
@@ -586,7 +593,12 @@ describe('MigrationProcessor', () => {
       expect(sandbox.run).not.toHaveBeenCalled();
       expect(prisma.migrationJob.update).not.toHaveBeenCalled();
       expect(prisma.migrationJob.updateMany).toHaveBeenCalledWith({
-        where: { id: 'job-1', status: JobStatus.QUEUED },
+        where: {
+          id: 'job-1',
+          restartToken: null,
+          status: { in: [JobStatus.QUEUED, JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+          runToken: null,
+        },
         data: { status: JobStatus.FAILED, errorMessage: 'lock session lost' },
       });
     });
@@ -609,6 +621,7 @@ describe('MigrationProcessor', () => {
     it('keeps an owned in-progress job queued while attempts remain', async () => {
       const controller = new AbortController();
       jest.mocked(claimMigrationJob).mockImplementation(async () => {
+        await Promise.resolve();
         controller.abort(new Error('lock session lost'));
         return claimed(JobStatus.IN_PROGRESS);
       });
@@ -629,6 +642,7 @@ describe('MigrationProcessor', () => {
     it('keeps publication recovery in place when the lock drops before reconciliation', async () => {
       const controller = new AbortController();
       jest.mocked(claimMigrationJob).mockImplementation(async () => {
+        await Promise.resolve();
         controller.abort(new Error('lock session lost'));
         return claimed(JobStatus.PUBLISHING);
       });
@@ -653,6 +667,7 @@ describe('MigrationProcessor', () => {
         runToken: 'token-1',
       });
       sandbox.run.mockImplementation(async () => {
+        await Promise.resolve();
         controller.abort(new Error('lock session lost'));
         throw new Error('lock session lost');
       });
@@ -665,9 +680,79 @@ describe('MigrationProcessor', () => {
       });
     });
 
+    it.each([JobStatus.QUEUED, JobStatus.IN_PROGRESS, JobStatus.PUBLISHING])(
+      'records final cleanup failure for %s before claiming',
+      async (status) => {
+        const controller = new AbortController();
+        jest.mocked(claimMigrationJob).mockClear();
+        const { processor, prisma, sandbox } = processorFor(controller.signal, {
+          status,
+          runToken: 'token-1',
+        });
+        sandbox.cleanupRun.mockRejectedValue(new Error('Docker unavailable'));
+        await expect(processor.process(attempt(2))).rejects.toThrow('Docker unavailable');
+        expect(claimMigrationJob).not.toHaveBeenCalled();
+        expect(prisma.migrationJob.updateMany).toHaveBeenCalledWith({
+          where: {
+            id: 'job-1',
+            restartToken: null,
+            status: { in: [JobStatus.QUEUED, JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+            runToken: 'token-1',
+          },
+          data: { status: JobStatus.FAILED, errorMessage: 'Docker unavailable' },
+        });
+      },
+    );
+
+    it('records a final partially committed claim failure under its new ownership token', async () => {
+      const controller = new AbortController();
+      jest
+        .mocked(claimMigrationJob)
+        .mockRejectedValue(
+          new ClaimAttemptError('committed-token', true, new Error('read failed')),
+        );
+      const { processor, prisma } = processorFor(controller.signal, {
+        status: JobStatus.QUEUED,
+        runToken: 'previous-token',
+      });
+      await expect(processor.process(attempt(2))).rejects.toThrow('read failed');
+      expect(prisma.migrationJob.update).toHaveBeenCalledWith({
+        where: {
+          id: 'job-1',
+          runToken: 'committed-token',
+          status: { in: [JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+        },
+        data: { status: JobStatus.FAILED, errorMessage: 'read failed' },
+      });
+    });
+
+    it('records final claim SQL failure when ownership never committed', async () => {
+      const controller = new AbortController();
+      jest
+        .mocked(claimMigrationJob)
+        .mockRejectedValue(
+          new ClaimAttemptError('uncommitted-token', true, new Error('SQL rejected')),
+        );
+      const { processor, prisma } = processorFor(controller.signal, {
+        status: JobStatus.QUEUED,
+        runToken: 'previous-token',
+      });
+      await expect(processor.process(attempt(2))).rejects.toThrow('SQL rejected');
+      expect(prisma.migrationJob.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'job-1',
+          restartToken: null,
+          runToken: 'previous-token',
+          status: { in: [JobStatus.QUEUED, JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+        },
+        data: { status: JobStatus.FAILED, errorMessage: 'SQL rejected' },
+      });
+    });
+
     it('does not overwrite a cancelled job or another owner', async () => {
       const cancelledSignal = new AbortController();
       jest.mocked(claimMigrationJob).mockImplementation(async () => {
+        await Promise.resolve();
         cancelledSignal.abort(new Error('lock session lost'));
         return claimed(JobStatus.IN_PROGRESS);
       });
@@ -681,6 +766,7 @@ describe('MigrationProcessor', () => {
 
       const supersededSignal = new AbortController();
       jest.mocked(claimMigrationJob).mockImplementation(async () => {
+        await Promise.resolve();
         supersededSignal.abort(new Error('lock session lost'));
         return claimed(JobStatus.IN_PROGRESS);
       });

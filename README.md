@@ -639,7 +639,9 @@ Job details show the job ID, migration type and persisted number of worker attem
 Repeated cancellation succeeds without adding another audit log.
 A running sandbox finishes its current phase, then cleans up without starting another phase.
 An atomic transition to `PUBLISHING` closes cancellation before pull-request creation; finished or publishing jobs return 409 on cancellation.
-Cancelled jobs remain in history and are skipped on queue redelivery.
+Cancelled jobs remain in history and are skipped on queue redelivery and automatic triggers.
+Repository writers can explicitly restart a cancelled dependency or API-change job with **Restart migration**, through `POST /migrations/:id/restart`.
+Restart reuses the same job and retains its earlier execution logs.
 Publishing redelivery preserves the publishing state, and per-attempt tokens prevent a stale worker from overwriting a newer attempt's state.
 A PostgreSQL advisory session lock serializes worker attempts for each job, and recovery removes orphan sandbox containers from the previous attempt before starting another.
 Publication uncertainty survives exhausted retries, so a later retry reconciles the PR before running again and cancellation remains unavailable until that check finishes.

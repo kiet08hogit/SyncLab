@@ -123,8 +123,8 @@ export class ApiMigrationsService {
       // A row left QUEUED with nothing in the queue would never run, so mark
       // it FAILED where the dashboard shows it.
       this.logger.error(`Could not queue migration ${jobId}: ${String(error)}`);
-      await this.prisma.migrationJob.update({
-        where: { id: jobId },
+      await this.prisma.migrationJob.updateMany({
+        where: { id: jobId, status: JobStatus.QUEUED, restartToken: null },
         data: { status: JobStatus.FAILED, errorMessage: `Could not queue job: ${String(error)}` },
       });
     }

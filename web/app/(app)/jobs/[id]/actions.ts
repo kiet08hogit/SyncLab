@@ -2,7 +2,7 @@
 
 import { refresh } from "next/cache";
 
-import { ApiUnauthorizedError, cancelMigration, createMigration, fetchJob } from "@/lib/api";
+import { ApiUnauthorizedError, cancelMigration, createMigration, fetchJob, restartMigration } from "@/lib/api";
 import { getSession } from "@/lib/session";
 
 export interface RetryJobState {
@@ -25,6 +25,11 @@ export async function retryJob(jobId: string): Promise<RetryJobState> {
     const job = await fetchJob(session.accessToken, jobId);
     if (!job) return { error: "This migration was not found, or you no longer have access to it." };
     // Already retried, from another tab or by a new trigger: just show where it is.
+    if (job.status === "CANCELLED") {
+      await restartMigration(session.accessToken, jobId);
+      refresh();
+      return { error: null };
+    }
     if (job.status !== "FAILED") {
       refresh();
       return { error: null };
