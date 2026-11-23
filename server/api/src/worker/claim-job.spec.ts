@@ -22,13 +22,68 @@ it('rotates ownership on the session that holds the advisory lock', async () => 
   expect(token).toMatch(/^[0-9a-f-]{36}$/);
 });
 
-it('does not read or claim a record when the lock-holding session has terminated', async () => {
+it('does not claim a record when the lock-holding session has terminated', async () => {
   const connection = { query: jest.fn().mockRejectedValue(new Error('Connection terminated')) };
-  const prisma = { migrationJob: { findUniqueOrThrow: jest.fn() } };
-  await expect(claimMigrationJob(prisma as never, 'job-1', connection as never)).rejects.toThrow(
-    'Connection terminated',
-  );
+  const prisma = {
+    migrationJob: {
+      findUnique: jest.fn().mockRejectedValue(new Error('database unavailable')),
+      findUniqueOrThrow: jest.fn(),
+    },
+  };
+  try {
+    await claimMigrationJob(prisma as never, 'job-1', connection as never);
+    throw new Error('expected a claim error');
+  } catch (error) {
+    expect(error).toBeInstanceOf(ClaimAttemptError);
+    expect(error).toMatchObject({ publicationUncertain: false, message: 'Connection terminated' });
+  }
   expect(prisma.migrationJob.findUniqueOrThrow).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['not pending', false, false],
+  ['already pending', true, true],
+])(
+  'treats a lost claim response as publication-uncertain only when the committed row is %s',
+  async (_label, publicationPending, publicationUncertain) => {
+    let token = '';
+    const connection = {
+      query: jest.fn((_sql: string, values: string[]) => {
+        token = values[1];
+        return Promise.reject(new Error('Connection terminated'));
+      }),
+    };
+    const prisma = {
+      migrationJob: {
+        findUnique: jest.fn(() => Promise.resolve({ runToken: token, publicationPending })),
+      },
+    };
+    try {
+      await claimMigrationJob(prisma as never, 'job-1', connection as never);
+      throw new Error('expected a claim error');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ClaimAttemptError);
+      expect(error).toMatchObject({ runToken: token, publicationUncertain });
+    }
+  },
+);
+
+it('does not treat another owner as publication-uncertain when the claim response is lost', async () => {
+  const connection = { query: jest.fn().mockRejectedValue(new Error('Connection terminated')) };
+  const prisma = {
+    migrationJob: {
+      findUnique: jest
+        .fn()
+        .mockResolvedValue({ runToken: 'other-owner', publicationPending: true }),
+    },
+  };
+  try {
+    await claimMigrationJob(prisma as never, 'job-1', connection as never);
+    throw new Error('expected a claim error');
+  } catch (error) {
+    expect(error).toBeInstanceOf(ClaimAttemptError);
+    expect(error).toMatchObject({ publicationUncertain: false });
+  }
 });
 
 it.each(['COMPLETED', 'CANCELLED'])(
@@ -57,29 +112,41 @@ it('rejects a record that was superseded after ownership rotation', async () => 
   );
 });
 
-it('preserves committed ownership when the post-claim read fails', async () => {
-  let token = '';
-  const connection = {
-    query: jest.fn((_sql: string, values: string[]) => {
-      token = values[1];
-      return Promise.resolve({
-        rowCount: 1,
-        rows: [{ run_token: token, status: 'PUBLISHING', publication_pending: true }],
+it.each([
+  [true, true],
+  [false, false],
+])(
+  'preserves committed ownership when the post-claim read fails (publication pending %s)',
+  async (publicationPending, publicationUncertain) => {
+    let token = '';
+    const connection = {
+      query: jest.fn((_sql: string, values: string[]) => {
+        token = values[1];
+        return Promise.resolve({
+          rowCount: 1,
+          rows: [
+            {
+              run_token: token,
+              status: 'PUBLISHING',
+              publication_pending: publicationPending,
+            },
+          ],
+        });
+      }),
+    };
+    const prisma = {
+      migrationJob: { findUniqueOrThrow: jest.fn().mockRejectedValue(new Error('read failed')) },
+    };
+    try {
+      await claimMigrationJob(prisma as never, 'job', connection as never);
+      throw new Error('expected a claim error');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ClaimAttemptError);
+      expect(error).toMatchObject({
+        runToken: token,
+        publicationUncertain,
+        message: 'read failed',
       });
-    }),
-  };
-  const prisma = {
-    migrationJob: { findUniqueOrThrow: jest.fn().mockRejectedValue(new Error('read failed')) },
-  };
-  try {
-    await claimMigrationJob(prisma as never, 'job', connection as never);
-    throw new Error('expected a claim error');
-  } catch (error) {
-    expect(error).toBeInstanceOf(ClaimAttemptError);
-    expect(error).toMatchObject({
-      runToken: token,
-      publicationUncertain: true,
-      message: 'read failed',
-    });
-  }
-});
+    }
+  },
+);

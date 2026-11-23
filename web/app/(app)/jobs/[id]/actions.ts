@@ -26,7 +26,12 @@ export async function retryJob(jobId: string): Promise<RetryJobState> {
     if (!job) return { error: "This migration was not found, or you no longer have access to it." };
     // Already retried, from another tab or by a new trigger: just show where it is.
     if (job.status === "CANCELLED") {
-      await restartMigration(session.accessToken, jobId);
+      try {
+        await restartMigration(session.accessToken, jobId);
+      } catch (error) {
+        if (error instanceof ApiUnauthorizedError) return { error: SESSION_EXPIRED };
+        return { error: error instanceof Error ? error.message : "Restart failed. Try again." };
+      }
       refresh();
       return { error: null };
     }

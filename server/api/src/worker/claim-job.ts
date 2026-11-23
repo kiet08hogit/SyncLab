@@ -44,7 +44,7 @@ export async function claimMigrationJob(
     }>(
       `
       UPDATE migration_jobs
-      SET status = CASE WHEN status = 'PUBLISHING' OR publication_pending THEN 'PUBLISHING' ELSE 'IN_PROGRESS' END,
+      SET status = CASE WHEN publication_pending THEN 'PUBLISHING' ELSE 'IN_PROGRESS' END,
           run_token = $2::uuid, attempts_started = attempts_started + 1,
           error_message = NULL, updated_at = now()
       WHERE id = $1::uuid AND status NOT IN ('COMPLETED', 'CANCELLED')
@@ -54,7 +54,17 @@ export async function claimMigrationJob(
       [jobId, token, restartToken],
     );
   } catch (error) {
-    throw new ClaimAttemptError(token, true, error);
+    let publicationUncertain = false;
+    try {
+      const row = await prisma.migrationJob.findUnique({
+        where: { id: jobId },
+        select: { runToken: true, publicationPending: true },
+      });
+      publicationUncertain = !!row && row.runToken === token && row.publicationPending === true;
+    } catch {
+      publicationUncertain = false;
+    }
+    throw new ClaimAttemptError(token, publicationUncertain, error);
   }
   let record: JobWithRepository;
   try {
@@ -64,11 +74,7 @@ export async function claimMigrationJob(
     });
   } catch (error) {
     if (result.rowCount)
-      throw new ClaimAttemptError(
-        token,
-        result.rows[0]?.publication_pending || result.rows[0]?.status === 'PUBLISHING',
-        error,
-      );
+      throw new ClaimAttemptError(token, result.rows[0]?.publication_pending === true, error);
     throw error;
   }
   if (!result.rowCount) return { kind: 'skipped', pullRequestUrl: record.pullRequestUrl };
