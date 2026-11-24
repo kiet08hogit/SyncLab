@@ -47,13 +47,11 @@ test("shows shared worker telemetry, queue state, Prometheus metrics, and live u
     await page.setViewportSize({ width, height: 900 });
     await expect(metrics).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await page.screenshot({ path: `/private/tmp/synclab-operations-${width}.png`, fullPage: true });
   }
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   await page.setViewportSize({ width: 812, height: 375 });
   await expect(metrics).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: "/private/tmp/synclab-operations-dark.png", fullPage: true });
 });
 
 test("shows a clear zero-usage state before the first instrumented run", async ({ page }) => {
