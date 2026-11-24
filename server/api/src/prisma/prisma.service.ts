@@ -44,8 +44,16 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
    * Runs only when this connection takes the job lock without waiting.
    * A connect failure or a lock held by another worker runs nothing.
    */
-  async withJobTryLock(jobId: string, run: () => Promise<void>): Promise<boolean> {
+  async withJobTryLock(
+    jobId: string,
+    run: (signal: AbortSignal, client: Client) => Promise<void>,
+  ): Promise<boolean> {
     const client = new Client({ connectionString: process.env.DATABASE_URL });
+    // pg emits connection errors separately from query rejections.
+    const controller = new AbortController();
+    client.on('error', (error: Error) => {
+      controller.abort(error);
+    });
     try {
       await client.connect();
     } catch {
@@ -57,7 +65,8 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         [jobId],
       );
       if (result.rows[0]?.locked !== true) return false;
-      await run();
+      await run(controller.signal, client);
+      controller.signal.throwIfAborted();
       return true;
     } finally {
       await client.end();

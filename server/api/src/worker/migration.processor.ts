@@ -211,11 +211,11 @@ export class MigrationProcessor extends WorkerHost {
           );
           // SQL may also have rejected before committing. This second write is
           // fenced by the old ownership and delivery generation, so only that outcome matches.
-          await this.failFinalUnclaimedAttempt(job, error, signal, previousToken);
+          await this.failFinalUnclaimedAttempt(job, error, signal, client, previousToken);
           throw error;
         }
         if (claimed?.kind !== 'skipped' && claimed?.kind !== 'moved') {
-          await this.failFinalUnclaimedAttempt(job, error, signal, previousToken);
+          await this.failFinalUnclaimedAttempt(job, error, signal, client, previousToken);
         }
         throw error;
       }
@@ -423,28 +423,13 @@ export class MigrationProcessor extends WorkerHost {
   }
 
   /** A final attempt that never entered the lock callback. Write only while this connection holds the lock. */
-  private async failFinalBeforeCallback(
-    job: Job<MigrationJobData>,
-    error: unknown,
-  ): Promise<void> {
+  private async failFinalBeforeCallback(job: Job<MigrationJobData>, error: unknown): Promise<void> {
     if (willRetry(job, error)) return;
     const message = error instanceof Error ? error.message : String(error);
     try {
-      await this.prisma.withJobTryLock(job.data.jobId, async () => {
-        const restartToken = job.data.restartToken ?? null;
-        await this.prisma.$executeRaw`
-          WITH updated AS (
-            UPDATE migration_jobs
-            SET status = ${JobStatus.FAILED}, error_message = ${message}, updated_at = now()
-            WHERE id = ${job.data.jobId}::uuid
-              AND restart_token IS NOT DISTINCT FROM ${restartToken}::uuid
-              AND status IN (${JobStatus.QUEUED}, ${JobStatus.IN_PROGRESS}, ${JobStatus.PUBLISHING})
-            RETURNING id
-          )
-          INSERT INTO execution_logs (job_id, step, output)
-          SELECT id, ${LogStep.FAILED}, ${message}
-          FROM updated
-        `;
+      await this.prisma.withJobTryLock(job.data.jobId, async (signal, client) => {
+        signal.throwIfAborted();
+        await failFinalOnLock(client, job.data.jobId, job.data.restartToken ?? null, message);
       });
     } catch (recordError: unknown) {
       this.logger.error(
@@ -457,6 +442,7 @@ export class MigrationProcessor extends WorkerHost {
     job: Job<MigrationJobData>,
     error: unknown,
     signal: AbortSignal,
+    client: Client,
     previousToken: string | null | undefined,
   ): Promise<void> {
     if (willRetry(job, error)) return;
@@ -482,19 +468,7 @@ export class MigrationProcessor extends WorkerHost {
           FROM updated
         `;
       } else {
-        await this.prisma.$executeRaw`
-          WITH updated AS (
-            UPDATE migration_jobs
-            SET status = ${JobStatus.FAILED}, error_message = ${message}, updated_at = now()
-            WHERE id = ${job.data.jobId}::uuid
-              AND restart_token IS NOT DISTINCT FROM ${restartToken}::uuid
-              AND status IN (${JobStatus.QUEUED}, ${JobStatus.IN_PROGRESS}, ${JobStatus.PUBLISHING})
-            RETURNING id
-          )
-          INSERT INTO execution_logs (job_id, step, output)
-          SELECT id, ${LogStep.FAILED}, ${message}
-          FROM updated
-        `;
+        await failFinalOnLock(client, job.data.jobId, restartToken, message);
       }
     } catch (recordError: unknown) {
       this.logger.error(
@@ -502,4 +476,37 @@ export class MigrationProcessor extends WorkerHost {
       );
     }
   }
+}
+
+async function failFinalOnLock(
+  client: Client,
+  jobId: string,
+  restartToken: string | null,
+  message: string,
+): Promise<void> {
+  await client.query(
+    `
+    WITH updated AS (
+      UPDATE migration_jobs
+      SET status = $1, error_message = $2, updated_at = now()
+      WHERE id = $3::uuid
+        AND restart_token IS NOT DISTINCT FROM $4::uuid
+        AND status IN ($5, $6, $7)
+      RETURNING id
+    )
+    INSERT INTO execution_logs (job_id, step, output)
+    SELECT id, $8, $2
+    FROM updated
+    `,
+    [
+      JobStatus.FAILED,
+      message,
+      jobId,
+      restartToken,
+      JobStatus.QUEUED,
+      JobStatus.IN_PROGRESS,
+      JobStatus.PUBLISHING,
+      LogStep.FAILED,
+    ],
+  );
 }
