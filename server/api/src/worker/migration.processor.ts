@@ -53,9 +53,16 @@ export class MigrationProcessor extends WorkerHost {
   }
 
   async process(job: Job<MigrationJobData>): Promise<void> {
-    await this.prisma.withJobLock(job.data.jobId, async (signal, client) => {
-      await this.processLocked(job, signal, client);
-    });
+    let entered = false;
+    try {
+      await this.prisma.withJobLock(job.data.jobId, async (signal, client) => {
+        entered = true;
+        await this.processLocked(job, signal, client);
+      });
+    } catch (error: unknown) {
+      if (!entered) await this.failFinalBeforeCallback(job, error);
+      throw error;
+    }
   }
 
   private async processLocked(
@@ -415,6 +422,37 @@ export class MigrationProcessor extends WorkerHost {
     }
   }
 
+  /** A final attempt that never entered the lock callback. Write only while this connection holds the lock. */
+  private async failFinalBeforeCallback(
+    job: Job<MigrationJobData>,
+    error: unknown,
+  ): Promise<void> {
+    if (willRetry(job, error)) return;
+    const message = error instanceof Error ? error.message : String(error);
+    try {
+      await this.prisma.withJobTryLock(job.data.jobId, async () => {
+        const restartToken = job.data.restartToken ?? null;
+        await this.prisma.$executeRaw`
+          WITH updated AS (
+            UPDATE migration_jobs
+            SET status = ${JobStatus.FAILED}, error_message = ${message}, updated_at = now()
+            WHERE id = ${job.data.jobId}::uuid
+              AND restart_token IS NOT DISTINCT FROM ${restartToken}::uuid
+              AND status IN (${JobStatus.QUEUED}, ${JobStatus.IN_PROGRESS}, ${JobStatus.PUBLISHING})
+            RETURNING id
+          )
+          INSERT INTO execution_logs (job_id, step, output)
+          SELECT id, ${LogStep.FAILED}, ${message}
+          FROM updated
+        `;
+      });
+    } catch (recordError: unknown) {
+      this.logger.error(
+        `Could not record failure for job ${job.data.jobId}: ${String(recordError)}`,
+      );
+    }
+  }
+
   private async failFinalUnclaimedAttempt(
     job: Job<MigrationJobData>,
     error: unknown,
@@ -422,16 +460,11 @@ export class MigrationProcessor extends WorkerHost {
     previousToken: string | null | undefined,
   ): Promise<void> {
     if (willRetry(job, error)) return;
+    // The session is already dead, so a token read now can belong to the replacement owner.
+    if (previousToken === undefined && signal.aborted) return;
     const message = error instanceof Error ? error.message : String(error);
     try {
-      let runToken = previousToken;
-      if (runToken === undefined && signal.aborted) {
-        const current = await this.prisma.migrationJob.findUniqueOrThrow({
-          where: { id: job.data.jobId },
-          select: { runToken: true },
-        });
-        runToken = current.runToken;
-      }
+      const runToken = previousToken;
       const restartToken = job.data.restartToken ?? null;
       if (runToken !== undefined) {
         await this.prisma.$executeRaw`

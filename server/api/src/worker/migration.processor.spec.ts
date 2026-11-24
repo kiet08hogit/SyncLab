@@ -602,24 +602,92 @@ describe('MigrationProcessor', () => {
       } as never;
     }
 
-    it('fails a still-queued job when the lock drops before claim on the last attempt', async () => {
+    it('does not adopt a replacement token when the lock dies before this attempt reads one', async () => {
       const controller = new AbortController();
       controller.abort(new Error('lock session lost'));
       jest.mocked(claimMigrationJob).mockClear();
       const { processor, prisma, sandbox } = processorFor(controller.signal, {
         status: JobStatus.QUEUED,
-        runToken: null,
+        runToken: 'replacement-token',
       });
 
       await expect(processor.process(attempt(2))).rejects.toThrow('lock session lost');
 
       expect(claimMigrationJob).not.toHaveBeenCalled();
       expect(sandbox.run).not.toHaveBeenCalled();
+      expect(prisma.migrationJob.findUniqueOrThrow).not.toHaveBeenCalled();
       expect(prisma.migrationJob.update).not.toHaveBeenCalled();
       expect(prisma.migrationJob.updateMany).not.toHaveBeenCalled();
-      const failure = expectFailureStatement(prisma, JobStatus.FAILED, 'lock session lost', [null]);
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    });
+
+    it('marks a final attempt FAILED when the callback never starts and the lock is free', async () => {
+      const prisma = {
+        $executeRaw: jest.fn().mockResolvedValue(0),
+        withJobLock: jest.fn().mockRejectedValue(new Error('connect failed')),
+        withJobTryLock: jest.fn(async (_id: string, run: () => Promise<void>) => {
+          await run();
+          return true;
+        }),
+        migrationJob: {
+          update: jest.fn(),
+          updateMany: jest.fn(),
+          findUniqueOrThrow: jest.fn(),
+        },
+      };
+      const processor = new MigrationProcessor(
+        prisma as never,
+        { cleanupRun: jest.fn(), ensureImage: jest.fn(), run: jest.fn() } as never,
+        {} as never,
+        {} as never,
+      );
+
+      await expect(processor.process(attempt(2))).rejects.toThrow('connect failed');
+
+      expect(prisma.withJobTryLock).toHaveBeenCalledWith('job-1', expect.any(Function));
+      const failure = expectFailureStatement(prisma, JobStatus.FAILED, 'connect failed', [null]);
       expect(failure.sql).toContain('restart_token IS NOT DISTINCT FROM');
-      expect(failure.sql).toContain('run_token IS NOT DISTINCT FROM');
+      expect(failure.sql).not.toContain('publication_pending');
+      expect(prisma.migrationJob.findUniqueOrThrow).not.toHaveBeenCalled();
+    });
+
+    it('leaves the row unchanged when a final connect failure cannot take the lock', async () => {
+      const prisma = {
+        $executeRaw: jest.fn(),
+        withJobLock: jest.fn().mockRejectedValue(new Error('connect failed')),
+        withJobTryLock: jest.fn().mockResolvedValue(false),
+        migrationJob: { findUniqueOrThrow: jest.fn() },
+      };
+      const processor = new MigrationProcessor(
+        prisma as never,
+        {} as never,
+        {} as never,
+        {} as never,
+      );
+
+      await expect(processor.process(attempt(2))).rejects.toThrow('connect failed');
+
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+      expect(prisma.migrationJob.findUniqueOrThrow).not.toHaveBeenCalled();
+    });
+
+    it('does not record a connect failure while BullMQ still has attempts left', async () => {
+      const prisma = {
+        $executeRaw: jest.fn(),
+        withJobLock: jest.fn().mockRejectedValue(new Error('connect failed')),
+        withJobTryLock: jest.fn(),
+      };
+      const processor = new MigrationProcessor(
+        prisma as never,
+        {} as never,
+        {} as never,
+        {} as never,
+      );
+
+      await expect(processor.process(attempt(0))).rejects.toThrow('connect failed');
+
+      expect(prisma.withJobTryLock).not.toHaveBeenCalled();
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
     });
 
     it('leaves the queued job alone when BullMQ will retry the attempt', async () => {
@@ -789,7 +857,7 @@ describe('MigrationProcessor', () => {
       expect(superseded.prisma.$executeRaw).not.toHaveBeenCalled();
     });
 
-    it('fails the current run token when the lock drops before the row is read on the last attempt', async () => {
+    it('does not fail a publishing row from a token read after the lock session is already dead', async () => {
       const controller = new AbortController();
       controller.abort(new Error('lock session lost'));
       jest.mocked(claimMigrationJob).mockClear();
@@ -802,13 +870,10 @@ describe('MigrationProcessor', () => {
 
       expect(claimMigrationJob).not.toHaveBeenCalled();
       expect(sandbox.run).not.toHaveBeenCalled();
+      expect(prisma.migrationJob.findUniqueOrThrow).not.toHaveBeenCalled();
       expect(prisma.migrationJob.update).not.toHaveBeenCalled();
       expect(prisma.migrationJob.updateMany).not.toHaveBeenCalled();
-      const failure = expectFailureStatement(prisma, JobStatus.FAILED, 'lock session lost', [
-        'token-1',
-        null,
-      ]);
-      expect(failure.sql).toContain('restart_token IS NOT DISTINCT FROM');
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
     });
 
     it('names the sandbox with the job id and run token', async () => {

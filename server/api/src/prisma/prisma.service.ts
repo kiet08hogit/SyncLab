@@ -40,6 +40,30 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     }
   }
 
+  /**
+   * Runs only when this connection takes the job lock without waiting.
+   * A connect failure or a lock held by another worker runs nothing.
+   */
+  async withJobTryLock(jobId: string, run: () => Promise<void>): Promise<boolean> {
+    const client = new Client({ connectionString: process.env.DATABASE_URL });
+    try {
+      await client.connect();
+    } catch {
+      return false;
+    }
+    try {
+      const result = await client.query<{ locked: boolean }>(
+        'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
+        [jobId],
+      );
+      if (result.rows[0]?.locked !== true) return false;
+      await run();
+      return true;
+    } finally {
+      await client.end();
+    }
+  }
+
   async onModuleInit() {
     await this.$connect();
   }

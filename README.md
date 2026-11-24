@@ -665,6 +665,9 @@ Only failures that could succeed on a later try are retried; everything else is 
 | Tests or validation still failing after `LLM_MAX_ATTEMPTS` | `FAILED` | no |
 | Refactor produced no changes | `FAILED` | no |
 | Infrastructure errors (Docker, GitHub token, database) | `QUEUED` while retrying, then `FAILED` | yes |
+
+A final attempt marks the job `FAILED` only after it holds the job lock.
+A connect failure, or a lock another worker still holds, leaves the row unchanged.
 | Already `COMPLETED` when claimed | unchanged | no (logged as `SKIPPED`) |
 
 A failed dependency job can also be retried by triggering the same repository, dependency and version again.

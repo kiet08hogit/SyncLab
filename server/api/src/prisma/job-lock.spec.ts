@@ -75,6 +75,46 @@ it('does not run the callback when connect fails before the lock', async () => {
   expect(connection.end).not.toHaveBeenCalled();
 });
 
+it('runs the try-lock callback only when the lock is free', async () => {
+  const connection = {
+    connect: jest.fn().mockResolvedValue(undefined),
+    query: jest.fn().mockResolvedValue({ rows: [{ locked: true }] }),
+    end: jest.fn().mockResolvedValue(undefined),
+  };
+  jest.mocked(Client).mockImplementation(() => connection as never);
+  const run = jest.fn().mockResolvedValue(undefined);
+  await expect(PrismaService.prototype.withJobTryLock('job', run)).resolves.toBe(true);
+  expect(connection.query).toHaveBeenCalledWith(
+    'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
+    ['job'],
+  );
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(connection.end).toHaveBeenCalled();
+});
+
+it('does not run the try-lock callback when connect fails or the lock is held', async () => {
+  const refused = {
+    connect: jest.fn().mockRejectedValue(new Error('connect failed')),
+    query: jest.fn(),
+    end: jest.fn(),
+  };
+  jest.mocked(Client).mockImplementation(() => refused as never);
+  const run = jest.fn();
+  await expect(PrismaService.prototype.withJobTryLock('job', run)).resolves.toBe(false);
+  expect(run).not.toHaveBeenCalled();
+  expect(refused.end).not.toHaveBeenCalled();
+
+  const held = {
+    connect: jest.fn().mockResolvedValue(undefined),
+    query: jest.fn().mockResolvedValue({ rows: [{ locked: false }] }),
+    end: jest.fn().mockResolvedValue(undefined),
+  };
+  jest.mocked(Client).mockImplementation(() => held as never);
+  await expect(PrismaService.prototype.withJobTryLock('job', run)).resolves.toBe(false);
+  expect(run).not.toHaveBeenCalled();
+  expect(held.end).toHaveBeenCalled();
+});
+
 it('does not run the callback when the lock query fails', async () => {
   const connection = {
     on: jest.fn(),
