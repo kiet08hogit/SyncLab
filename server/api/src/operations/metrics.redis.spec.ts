@@ -88,4 +88,26 @@ describe('operations metrics persisted in Redis', () => {
     expect(text).toContain('synclab_llm_tokens_total{direction="input"} 150');
     expect(text).toContain('synclab_llm_tokens_total{direction="output"} 25');
   });
+
+  it('counts prioritized jobs in waiting and leaves delayed jobs on their own row', async () => {
+    const connection = { host: '127.0.0.1', port, maxRetriesPerRequest: 1 };
+    const migrations = new Queue('migration-queue', { connection });
+    const scans = new Queue('scan-queue', { connection });
+    const monitor = new Queue('api-monitor-queue', { connection });
+    queues.push(migrations, scans, monitor);
+    await migrations.obliterate({ force: true });
+    await migrations.add('migrate', {}, { jobId: 'api-change', priority: 1 });
+    await migrations.add('migrate', {}, { jobId: 'dependency' });
+    await migrations.add('migrate', {}, { jobId: 'retry', delay: 60_000 });
+
+    const snapshot = await new MetricsService(migrations, scans, monitor).snapshot();
+    const migration = snapshot.queues.find((queue) => queue.name === 'migration-queue');
+    const others = snapshot.queues.filter((queue) => queue.name !== 'migration-queue');
+    expect(migration).toMatchObject({ waiting: 2, delayed: 1, active: 0, pausedJobs: 0 });
+    expect(others.map((queue) => queue.waiting)).toEqual([0, 0]);
+    const text = prometheus(snapshot);
+    expect(text).toContain('synclab_queue_jobs{queue="migration-queue",state="waiting"} 2');
+    expect(text).toContain('synclab_queue_jobs{queue="migration-queue",state="delayed"} 1');
+    expect(text).toContain('synclab_queue_jobs{queue="scan-queue",state="waiting"} 0');
+  });
 });

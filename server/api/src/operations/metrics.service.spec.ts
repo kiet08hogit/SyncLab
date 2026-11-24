@@ -13,14 +13,17 @@ function setup() {
   const queue = (name: string) => ({
     name,
     client: Promise.resolve(client),
-    getJobCounts: jest.fn().mockResolvedValue({
-      waiting: 2,
-      active: 1,
-      delayed: 3,
-      failed: 4,
-      paused: 5,
-      'waiting-children': 6,
-    }),
+    getJobCounts: jest.fn((...types: string[]) =>
+      Promise.resolve({
+        waiting: types.includes('waiting') ? 2 : 0,
+        active: types.includes('active') ? 1 : 0,
+        delayed: types.includes('delayed') ? 3 : 0,
+        failed: types.includes('failed') ? 4 : 0,
+        paused: types.includes('paused') ? 5 : 0,
+        prioritized: types.includes('prioritized') ? 7 : 0,
+        'waiting-children': types.includes('waiting-children') ? 6 : 0,
+      }),
+    ),
     isPaused: jest.fn().mockResolvedValue(true),
   });
   const queues = [
@@ -40,10 +43,19 @@ describe('shared operations metrics', () => {
     const snapshot = await service.snapshot();
     expect(snapshot.sandbox).toMatchObject({ count: 2, failed: 1, totalSeconds: 2.2 });
     expect(snapshot.sandbox.buckets.map((b) => b.count)).toEqual([0, 1, 1, 1, 2, 2, 2, 2]);
-    expect(snapshot.queues[0]).toMatchObject({ paused: true, pausedJobs: 5, waitingChildren: 6 });
+    expect(snapshot.queues[0]).toMatchObject({
+      waiting: 9,
+      delayed: 3,
+      paused: true,
+      pausedJobs: 5,
+      waitingChildren: 6,
+    });
+    expect(snapshot.queues.map((queue) => queue.waiting)).toEqual([9, 9, 9]);
     const text = prometheus(snapshot);
     expect(text).toContain('synclab_sandbox_creation_seconds_bucket{le="+Inf"} 2');
     expect(text).toContain('synclab_sandbox_creation_seconds_sum 2.2');
+    expect(text).toContain('synclab_queue_jobs{queue="migration-queue",state="waiting"} 9');
+    expect(text).toContain('synclab_queue_jobs{queue="migration-queue",state="delayed"} 3');
     expect(text).toContain('synclab_queue_jobs{queue="migration-queue",state="failed"} 4');
     expect(text).toContain('synclab_queue_paused{queue="migration-queue"} 1');
   });

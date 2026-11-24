@@ -112,13 +112,14 @@ export class MetricsService {
               'delayed',
               'failed',
               'paused',
+              'prioritized',
               'waiting-children',
             ),
             queue.isPaused(),
           ]);
           return {
             name: queue.name,
-            waiting: counts.waiting ?? 0,
+            waiting: (counts.waiting ?? 0) + (counts.prioritized ?? 0),
             active: counts.active ?? 0,
             delayed: counts.delayed ?? 0,
             failed: counts.failed ?? 0,
