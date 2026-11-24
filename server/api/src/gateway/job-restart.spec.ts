@@ -1,4 +1,4 @@
-import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, HttpException, Logger, NotFoundException } from '@nestjs/common';
 import { MigrationJobsService } from './migration-jobs.service';
 import type { Caller } from './api-auth.guard';
 
@@ -87,6 +87,8 @@ it.each(['dependency', 'api_change'])(
       expect.arrayContaining([
         'RESTARTED',
         'QUEUED',
+        'IN_PROGRESS',
+        'PUBLISHING',
         'Migration manually restarted. Earlier attempts remain in this history.',
         'job',
       ]),
@@ -141,7 +143,16 @@ it('restores cancellation if the restart cannot be queued', async () => {
     repository: { fullName: 'acme/web' },
   });
   queue.add.mockRejectedValue(new Error('Redis down'));
-  await expect(service.restart(writer, 'job')).rejects.toThrow('Redis down');
+  let thrown: unknown;
+  try {
+    await service.restart(writer, 'job');
+  } catch (error) {
+    thrown = error;
+  }
+  expect(thrown).toBeInstanceOf(HttpException);
+  const error = thrown as HttpException;
+  expect(error.getResponse()).toBe('Could not queue restart. Try again.');
+  expect(JSON.stringify(error.getResponse())).not.toContain('Redis');
   expect(prisma.migrationJob.updateMany).toHaveBeenCalledWith({
     where: { id: 'job', status: 'QUEUED', restartToken: expect.any(String) as string },
     data: { status: 'CANCELLED', errorMessage: 'Could not queue restart. Try again.' },
@@ -197,6 +208,19 @@ it('records the restart only while this token still owns the queued job', async 
   });
   expect(logs).toEqual(['RESTARTED']);
 });
+
+it.each(['IN_PROGRESS', 'PUBLISHING'])(
+  'records the restart when this token is already claimed as %s',
+  async (status) => {
+    const { service, queue, row, logs } = trackedRestart();
+    queue.add.mockImplementation(async () => {
+      row.status = status;
+    });
+    await expect(service.restart(writer, 'job')).resolves.toMatchObject({ queued: true });
+    expect(row.status).toBe(status);
+    expect(logs).toEqual(['RESTARTED']);
+  },
+);
 
 it('does not record a restart when cancellation wins during enqueue', async () => {
   const { service, queue, row, logs } = trackedRestart();
@@ -287,7 +311,7 @@ it('does not let a failed earlier enqueue cancel a newer restart', async () => {
   });
   const service = new MigrationJobsService(queue as never, prisma as never);
   const first = service.restart(writer, 'job');
-  const firstResult = expect(first).rejects.toThrow('first queue failed');
+  const firstResult = expect(first).rejects.toThrow('Could not queue restart. Try again.');
   await entered;
   const firstToken = row.restartToken;
   row.status = 'CANCELLED';

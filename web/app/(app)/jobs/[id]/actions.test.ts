@@ -40,17 +40,20 @@ describe("retryJob restart", () => {
     expect(refresh).toHaveBeenCalledOnce();
   });
 
-  it("shows the API message when restart is refused or rolls back", async () => {
+  it("shows the API message when restart is refused", async () => {
     vi.mocked(restartMigration).mockRejectedValue(
       new Error("Only a cancelled migration can be restarted."),
     );
     await expect(retryJob("job-1")).resolves.toEqual({
       error: "Only a cancelled migration can be restarted.",
     });
+    expect(refresh).not.toHaveBeenCalled();
+  });
 
+  it("shows the stored queue error and refreshes the cancelled job", async () => {
     vi.mocked(restartMigration).mockRejectedValue(new Error("Could not queue restart. Try again."));
     await expect(retryJob("job-1")).resolves.toEqual({ error: "Could not queue restart. Try again." });
-    expect(refresh).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledOnce();
   });
 
   it("asks for a new session when restart is unauthorized", async () => {

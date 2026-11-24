@@ -30,7 +30,9 @@ export async function retryJob(jobId: string): Promise<RetryJobState> {
         await restartMigration(session.accessToken, jobId);
       } catch (error) {
         if (error instanceof ApiUnauthorizedError) return { error: SESSION_EXPIRED };
-        return { error: error instanceof Error ? error.message : "Restart failed. Try again." };
+        const message = error instanceof Error ? error.message : "Restart failed. Try again.";
+        if (message === "Could not queue restart. Try again.") refresh();
+        return { error: message };
       }
       refresh();
       return { error: null };

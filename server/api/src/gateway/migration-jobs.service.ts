@@ -1,4 +1,11 @@
-import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
@@ -16,6 +23,7 @@ import {
 import type { Caller } from './api-auth.guard';
 
 const UNIQUE_CONSTRAINT_VIOLATION = 'P2002';
+const RESTART_QUEUE_FAILURE = 'Could not queue restart. Try again.';
 
 export interface EnqueueMigrationInput {
   githubRepoId: bigint;
@@ -132,15 +140,16 @@ export class MigrationJobsService {
           },
           MIGRATION_JOB_OPTIONS,
         );
-      } catch (error) {
+      } catch (error: unknown) {
         await this.prisma.migrationJob.updateMany({
           where: { id, status: JobStatus.QUEUED, restartToken },
           data: {
             status: JobStatus.CANCELLED,
-            errorMessage: 'Could not queue restart. Try again.',
+            errorMessage: RESTART_QUEUE_FAILURE,
           },
         });
-        throw error;
+        this.logger.error(`Could not queue restart for job ${id}: ${String(error)}`);
+        throw new HttpException(RESTART_QUEUE_FAILURE, HttpStatus.INTERNAL_SERVER_ERROR);
       }
       try {
         await this.prisma.$executeRaw`
@@ -148,7 +157,7 @@ export class MigrationJobsService {
           SELECT id, ${'RESTARTED'}, ${'Migration manually restarted. Earlier attempts remain in this history.'}
           FROM migration_jobs
           WHERE id = ${id}::uuid
-            AND status = ${JobStatus.QUEUED}
+            AND status IN (${JobStatus.QUEUED}, ${JobStatus.IN_PROGRESS}, ${JobStatus.PUBLISHING})
             AND restart_token IS NOT DISTINCT FROM ${restartToken}::uuid
           FOR UPDATE
         `;
