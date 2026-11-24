@@ -216,6 +216,47 @@ describe('MigrationProcessor', () => {
       );
     });
 
+    it('keeps cancellation closed after a recovery check finds no pull request', async () => {
+      const { processor, prisma, sandbox } = setup();
+      const claim = await jest.mocked(claimMigrationJob)({} as never, 'job-1', {} as never);
+      if (claim.kind !== 'claimed') throw new Error('expected claim');
+      jest.mocked(claimMigrationJob).mockResolvedValue({
+        ...claim,
+        record: { ...claim.record, status: JobStatus.PUBLISHING, publicationPending: true },
+      });
+      const github = (
+        processor as unknown as { githubToken: { findMigrationPullRequest: jest.Mock } }
+      ).githubToken;
+      github.findMigrationPullRequest = jest.fn().mockResolvedValue(null);
+      Object.assign(prisma.breakingChange, {
+        findUniqueOrThrow: jest.fn().mockResolvedValue(CHANGE),
+      });
+      sandbox.run.mockResolvedValue({ ok: false, error: 'model rate limited', retryable: true });
+
+      await expect(
+        processor.process({
+          data: { jobId: 'job-1', repoUrl: '' },
+          attemptsMade: 0,
+          opts: { attempts: 3 },
+        } as never),
+      ).rejects.toThrow('model rate limited');
+
+      expect(sandbox.run).toHaveBeenCalledTimes(1);
+      expect(prisma.migrationJob.update).toHaveBeenCalledWith({
+        where: {
+          id: 'job-1',
+          runToken: undefined,
+          status: { in: [JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+        },
+        data: { status: JobStatus.QUEUED, errorMessage: 'model rate limited' },
+      });
+      const writes = prisma.migrationJob.update.mock.calls.map(
+        ([args]: [{ data: { publicationPending?: boolean; status: string } }]) => args.data,
+      );
+      expect(writes).not.toContainEqual(expect.objectContaining({ publicationPending: false }));
+      expect(writes).not.toContainEqual(expect.objectContaining({ status: JobStatus.IN_PROGRESS }));
+    });
+
     it('stops at a phase boundary after cancellation without failing or retrying', async () => {
       const { processor, prisma, sandbox, job } = setup();
       sandbox.run.mockImplementationOnce(async (...args: unknown[]) => {

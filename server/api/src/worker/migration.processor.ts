@@ -114,6 +114,8 @@ export class MigrationProcessor extends WorkerHost {
           });
           return;
         }
+        // A missing pull request is not proof that publication never started.
+        // Leave publication pending so cancellation stays closed through this rerun and its backoff.
       }
       const llm = this.config.get('llm', { infer: true });
 

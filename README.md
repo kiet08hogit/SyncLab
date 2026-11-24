@@ -644,7 +644,8 @@ Repository writers can explicitly restart a cancelled dependency or API-change j
 Restart reuses the same job and retains its earlier execution logs.
 Publishing redelivery preserves the publishing state, and per-attempt tokens prevent a stale worker from overwriting a newer attempt's state.
 A PostgreSQL advisory session lock serializes worker attempts for each job, and recovery removes orphan sandbox containers from the previous attempt before starting another.
-Publication uncertainty survives exhausted retries, so a later retry reconciles the PR before running again and cancellation remains unavailable until that check finishes.
+Publication uncertainty survives exhausted retries, so a later retry reconciles the pull request before running again.
+When that check finds no pull request, cancellation stays unavailable through the rerun and any backoff that follows.
 Deploy the job-operations database migration before starting the updated gateway and worker.
 
 ## Failure handling and retries
