@@ -446,8 +446,9 @@ export class MigrationProcessor extends WorkerHost {
     previousToken: string | null | undefined,
   ): Promise<void> {
     if (willRetry(job, error)) return;
-    // The session is already dead, so a token read now can belong to the replacement owner.
-    if (previousToken === undefined && signal.aborted) return;
+    // The session is already dead. A missing token is not ownership, and a pool
+    // write would mark the row FAILED after the lock is gone.
+    if (signal.aborted && (previousToken === undefined || previousToken === null)) return;
     const message = error instanceof Error ? error.message : String(error);
     try {
       const runToken = previousToken;

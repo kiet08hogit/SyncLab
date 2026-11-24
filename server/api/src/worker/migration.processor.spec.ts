@@ -965,6 +965,26 @@ describe('MigrationProcessor', () => {
       expect(query).not.toHaveBeenCalled();
     });
 
+    it('does not record FAILED when the lock dies after reading a null token on the last attempt', async () => {
+      const controller = new AbortController();
+      const { processor, prisma, query } = processorFor(controller.signal, {
+        status: JobStatus.QUEUED,
+        runToken: null,
+      });
+      prisma.migrationJob.findUniqueOrThrow.mockImplementation(async () => {
+        controller.abort(new Error('Connection terminated unexpectedly'));
+        return { status: JobStatus.QUEUED, runToken: null };
+      });
+
+      await expect(processor.process(attempt(2))).rejects.toThrow(
+        'Connection terminated unexpectedly',
+      );
+
+      expect(query).not.toHaveBeenCalled();
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+      expect(prisma.migrationJob.update).not.toHaveBeenCalled();
+    });
+
     it('records a final failure on the lock connection when the row read throws before a token is known', async () => {
       const { processor, prisma, query } = processorFor(new AbortController().signal, {
         status: JobStatus.QUEUED,
