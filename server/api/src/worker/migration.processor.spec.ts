@@ -819,5 +819,118 @@ describe('MigrationProcessor', () => {
       await expect(superseded.processor.process(attempt(2))).rejects.toThrow('lock session lost');
       expect(superseded.prisma.migrationJob.update).not.toHaveBeenCalled();
     });
+
+    it('fails the current run token when the lock drops before the row is read on the last attempt', async () => {
+      const controller = new AbortController();
+      controller.abort(new Error('lock session lost'));
+      jest.mocked(claimMigrationJob).mockClear();
+      const { processor, prisma, sandbox } = processorFor(controller.signal, {
+        status: JobStatus.PUBLISHING,
+        runToken: 'token-1',
+      });
+
+      await expect(processor.process(attempt(2))).rejects.toThrow('lock session lost');
+
+      expect(claimMigrationJob).not.toHaveBeenCalled();
+      expect(sandbox.run).not.toHaveBeenCalled();
+      expect(prisma.migrationJob.update).not.toHaveBeenCalled();
+      expect(prisma.migrationJob.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'job-1',
+          restartToken: null,
+          status: { in: [JobStatus.QUEUED, JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
+          runToken: 'token-1',
+        },
+        data: { status: JobStatus.FAILED, errorMessage: 'lock session lost' },
+      });
+    });
+
+    it('names the sandbox with the job id and run token', async () => {
+      jest.mocked(claimMigrationJob).mockResolvedValue(claimed(JobStatus.IN_PROGRESS));
+      const { processor, sandbox } = processorFor(new AbortController().signal, {
+        status: JobStatus.IN_PROGRESS,
+        runToken: 'token-1',
+      });
+
+      await processor.process(attempt(0));
+
+      expect(sandbox.run).toHaveBeenCalledWith(
+        'job-1-token-1',
+        expect.anything(),
+        expect.any(Function),
+        expect.any(Function),
+        expect.any(AbortSignal),
+      );
+    });
+
+    function loggedSteps(prisma: {
+      executionLog: { createMany: jest.Mock };
+    }): string[] {
+      return prisma.executionLog.createMany.mock.calls.flatMap(
+        ([args]: [{ data: { step: string }[] }]) => args.data.map((row) => row.step),
+      );
+    }
+
+    it('does not log STARTED after the run token has moved on', async () => {
+      jest.mocked(claimMigrationJob).mockResolvedValue(claimed(JobStatus.IN_PROGRESS));
+      const { processor, prisma, sandbox } = processorFor(new AbortController().signal, {
+        status: JobStatus.QUEUED,
+        runToken: 'token-1',
+      });
+      let reads = 0;
+      prisma.migrationJob.findUniqueOrThrow.mockImplementation(async () => {
+        reads += 1;
+        if (reads === 1) return { status: JobStatus.QUEUED, runToken: 'token-1' };
+        return { status: JobStatus.IN_PROGRESS, runToken: 'token-2' };
+      });
+
+      await processor.process(attempt(0));
+
+      expect(loggedSteps(prisma)).not.toContain('STARTED');
+      expect(sandbox.run).not.toHaveBeenCalled();
+    });
+
+    it('skips a phase log once the run token has moved on', async () => {
+      jest.mocked(claimMigrationJob).mockResolvedValue(claimed(JobStatus.IN_PROGRESS));
+      const { processor, prisma, sandbox } = processorFor(new AbortController().signal, {
+        status: JobStatus.IN_PROGRESS,
+        runToken: 'token-1',
+      });
+      sandbox.run.mockImplementation(async (_id, _params, onSteps) => {
+        prisma.migrationJob.findUniqueOrThrow.mockResolvedValue({
+          status: JobStatus.IN_PROGRESS,
+          runToken: 'token-2',
+        });
+        await onSteps([{ step: 'CLONE', output: 'cloned' }]);
+        return { ok: true, pullRequestUrl: 'https://github.com/acme/widgets/pull/1' };
+      });
+
+      await processor.process(attempt(0));
+
+      const steps = loggedSteps(prisma);
+      expect(steps).toContain('STARTED');
+      expect(steps).not.toContain('CLONE');
+    });
+
+    it('keeps a finished phase log when this attempt still owns a cancelled job', async () => {
+      jest.mocked(claimMigrationJob).mockResolvedValue(claimed(JobStatus.IN_PROGRESS));
+      const { processor, prisma, sandbox } = processorFor(new AbortController().signal, {
+        status: JobStatus.IN_PROGRESS,
+        runToken: 'token-1',
+      });
+      sandbox.run.mockImplementation(async (_id, _params, onSteps) => {
+        prisma.migrationJob.findUniqueOrThrow.mockResolvedValue({
+          status: JobStatus.CANCELLED,
+          runToken: 'token-1',
+        });
+        await onSteps([{ step: 'CLONE', output: 'cloned' }]);
+        return { ok: true, pullRequestUrl: '' };
+      });
+
+      await processor.process(attempt(0));
+
+      expect(loggedSteps(prisma)).toContain('CLONE');
+      expect(prisma.migrationJob.update).not.toHaveBeenCalled();
+    });
   });
 });

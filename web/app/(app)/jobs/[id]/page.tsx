@@ -152,7 +152,7 @@ async function JobDetailView({ params }: Pick<PageProps<"/jobs/[id]">, "params">
         <div><dt className="text-muted-foreground">Attempts started</dt><dd className="mt-1 tabular-nums">{job.attemptsStarted ?? job.executionLogs.filter((log) => log.step === "STARTED").length}</dd></div>
       </dl>
       {job.status === "CANCELLED" && <p role="status" className="text-sm text-muted-foreground">Migration cancelled. An active phase may still be finishing before cleanup. Use Restart migration to run it again; automatic triggers leave it cancelled.</p>}
-      {job.status === "PUBLISHING" && <p role="status" className="text-sm text-muted-foreground">Publication or recovery is in progress. The pipeline shows the current stage; cancellation is no longer available.</p>}
+      {(job.status === "PUBLISHING" || (job.status === "QUEUED" && job.publicationPending)) && <p role="status" className="text-sm text-muted-foreground">Publication or recovery is in progress. The pipeline shows the current stage; cancellation is no longer available.</p>}
       <section aria-labelledby="pipeline-heading" className="corner-mark flex flex-col gap-5 border bg-card p-5 sm:p-6">
         <h2 id="pipeline-heading" className="label-mono text-muted-foreground">
           Pipeline

@@ -85,6 +85,7 @@ export interface MigrationJob {
   breakingChange: MigrationChange | null;
   attemptsStarted?: number;
   status: JobStatus;
+  publicationPending?: boolean;
   pullRequestUrl: string | null;
   errorMessage: string | null;
   createdAt: string;

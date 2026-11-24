@@ -139,7 +139,7 @@ export class MigrationProcessor extends WorkerHost {
         llm,
       };
 
-      await this.log(jobId, [
+      await this.logWhileOwned(jobId, record.runToken, [
         { step: LogStep.STARTED, output: `Starting migration for ${params.repoFullName}` },
       ]);
 
@@ -156,10 +156,10 @@ export class MigrationProcessor extends WorkerHost {
       };
       await checkCancellation();
       const outcome = await this.sandbox.run(
-        record.runToken ? `${jobId}-${record.runToken}` : jobId,
+        `${jobId}-${record.runToken}`,
         params,
         async (steps) => {
-          await this.log(jobId, steps);
+          await this.logWhileOwned(jobId, record.runToken, steps);
           await checkCancellation();
         },
         async () => {
@@ -349,6 +349,20 @@ export class MigrationProcessor extends WorkerHost {
     }));
   }
 
+  private async logWhileOwned(
+    jobId: string,
+    runToken: string | null,
+    steps: StepLog[],
+  ): Promise<void> {
+    if (steps.length === 0) return;
+    const current = await this.prisma.migrationJob.findUniqueOrThrow({
+      where: { id: jobId },
+      select: { runToken: true },
+    });
+    if (current.runToken !== runToken) return;
+    await this.log(jobId, steps);
+  }
+
   private async log(jobId: string, steps: StepLog[]): Promise<void> {
     if (steps.length === 0) {
       return;
@@ -410,16 +424,20 @@ export class MigrationProcessor extends WorkerHost {
     if (willRetry(job, error)) return;
     const message = error instanceof Error ? error.message : String(error);
     try {
+      let runToken = previousToken;
+      if (runToken === undefined && signal.aborted) {
+        const current = await this.prisma.migrationJob.findUniqueOrThrow({
+          where: { id: job.data.jobId },
+          select: { runToken: true },
+        });
+        runToken = current.runToken;
+      }
       const { count } = await this.prisma.migrationJob.updateMany({
         where: {
           id: job.data.jobId,
           restartToken: job.data.restartToken ?? null,
           status: { in: [JobStatus.QUEUED, JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
-          ...(previousToken !== undefined
-            ? { runToken: previousToken }
-            : signal.aborted
-              ? { runToken: null }
-              : {}),
+          ...(runToken !== undefined ? { runToken } : {}),
         },
         data: { status: JobStatus.FAILED, errorMessage: message },
       });

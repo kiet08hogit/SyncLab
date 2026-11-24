@@ -32,7 +32,6 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     await client.connect();
     try {
       await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [jobId]);
-      controller.signal.throwIfAborted();
       const result = await run(controller.signal, client);
       controller.signal.throwIfAborted();
       return result;

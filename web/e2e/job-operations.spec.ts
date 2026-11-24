@@ -51,6 +51,16 @@ test("manually restarts a cancelled migration without replacing its history", as
   expect(sql(`SELECT count(*) FROM execution_logs WHERE job_id = '${ID}' AND step = 'RESTARTED'`)).toBe("1");
 });
 
+test("keeps cancellation closed while a queued job is still awaiting publication recovery", async ({ page }) => {
+  seedJob({ id: ID, dependency: "zod", version: "4.1.0", status: "QUEUED", createdAgo: 4 });
+  sql(`UPDATE migration_jobs SET publication_pending = true WHERE id = '${ID}'`);
+  await signIn(page, `/jobs/${ID}`);
+  await expect(page.getByRole("list", { name: "Waiting for a worker" })).toBeVisible();
+  await expect(page.getByText("cancellation is no longer available")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cancel migration" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Retry migration" })).toHaveCount(0);
+});
+
 test("shows the real sandbox stage while publication recovery reruns", async ({ page }) => {
   seedJob({ id: ID, dependency: "zod", version: "4.1.0", status: "IN_PROGRESS", createdAgo: 4,
     logs: [{ step: "STARTED", output: "Starting recovery", ago: 3 }, { step: "CLONE", output: "Cloned", ago: 2 }] });
