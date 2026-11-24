@@ -136,11 +136,11 @@ async function JobDetailView({ params }: Pick<PageProps<"/jobs/[id]">, "params">
         )}
       </header>
 
-      {job.status === "FAILED" && job.errorMessage && (
+      {job.errorMessage && (job.status === "FAILED" || job.status === "CANCELLED") && (
         <div className="flex gap-3 border border-status-failed/30 bg-status-failed/10 p-4">
           <CircleX aria-hidden className="mt-0.5 size-5 shrink-0 text-status-failed" />
           <div className="flex flex-col gap-1">
-            <p className="font-medium">Migration failed</p>
+            <p className="font-medium">{job.status === "FAILED" ? "Migration failed" : "Migration cancelled"}</p>
             <p className="text-sm text-foreground/85">{job.errorMessage}</p>
           </div>
         </div>

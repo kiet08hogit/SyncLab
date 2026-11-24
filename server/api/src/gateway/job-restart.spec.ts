@@ -19,13 +19,14 @@ function setup(job: unknown, count = 1) {
   const prisma = {
     $transaction: jest.fn((run: (value: typeof tx) => unknown) => run(tx)),
     migrationJob: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    executionLog: { create: jest.fn().mockResolvedValue({}) },
   };
   return { service: new MigrationJobsService(queue as never, prisma as never), tx, queue, prisma };
 }
 it.each(['dependency', 'api_change'])(
   'manually restarts a cancelled %s job and preserves its cleanup token',
   async (kind) => {
-    const { service, tx, queue } = setup({
+    const { service, tx, queue, prisma } = setup({
       kind,
       status: 'CANCELLED',
       runToken: 'previous-token',
@@ -46,18 +47,29 @@ it.each(['dependency', 'api_change'])(
       },
       data: { status: 'QUEUED', errorMessage: null, restartToken: expect.any(String) as string },
     });
-    expect(tx.executionLog.create).toHaveBeenCalledTimes(1);
+    expect(tx.executionLog.create).not.toHaveBeenCalled();
     expect(queue.add).toHaveBeenCalledTimes(1);
+    expect(prisma.executionLog.create).toHaveBeenCalledWith({
+      data: {
+        jobId: 'job',
+        step: 'RESTARTED',
+        output: 'Migration manually restarted. Earlier attempts remain in this history.',
+      },
+    });
+    expect(queue.add.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.executionLog.create.mock.invocationCallOrder[0],
+    );
   },
 );
 it('does not enqueue twice after another request wins the restart', async () => {
-  const { service, queue, tx } = setup({ status: 'CANCELLED', repository: {} }, 0);
+  const { service, queue, tx, prisma } = setup({ status: 'CANCELLED', repository: {} }, 0);
   await expect(service.restart(writer, 'job')).resolves.toMatchObject({
     queued: false,
     status: 'QUEUED',
   });
   expect(queue.add).not.toHaveBeenCalled();
   expect(tx.executionLog.create).not.toHaveBeenCalled();
+  expect(prisma.executionLog.create).not.toHaveBeenCalled();
 });
 it('does not restart an existing active job', async () => {
   const { service, queue } = setup({ status: 'IN_PROGRESS' });
@@ -95,6 +107,7 @@ it('restores cancellation if the restart cannot be queued', async () => {
     where: { id: 'job', status: 'QUEUED', restartToken: expect.any(String) as string },
     data: { status: 'CANCELLED', errorMessage: 'Could not queue restart. Try again.' },
   });
+  expect(prisma.executionLog.create).not.toHaveBeenCalled();
 });
 
 it('does not let a failed earlier enqueue cancel a newer restart', async () => {
@@ -122,6 +135,7 @@ it('does not let a failed earlier enqueue cancel a newer restart', async () => {
   const prisma = {
     $transaction: (run: (value: typeof tx) => unknown) => run(tx),
     migrationJob: { updateMany },
+    executionLog: { create: jest.fn().mockResolvedValue({}) },
   };
   let rejectFirst: (error: Error) => void = () => {};
   let signalEntered: () => void = () => {};
@@ -148,4 +162,6 @@ it('does not let a failed earlier enqueue cancel a newer restart', async () => {
   await firstResult;
   expect(row.status).toBe('QUEUED');
   expect(row.runToken).toBe('old-attempt');
+  expect(tx.executionLog.create).not.toHaveBeenCalled();
+  expect(prisma.executionLog.create).toHaveBeenCalledTimes(1);
 });

@@ -116,14 +116,6 @@ export class MigrationJobsService {
         // QUEUED invalidates active work; retain its token so a replacement can clean up orphan phases.
         data: { status: JobStatus.QUEUED, errorMessage: null, restartToken },
       });
-      if (count)
-        await tx.executionLog.create({
-          data: {
-            jobId: id,
-            step: 'RESTARTED',
-            output: 'Migration manually restarted. Earlier attempts remain in this history.',
-          },
-        });
       const current = count
         ? job
         : await tx.migrationJob.findFirstOrThrow({ where, include: { repository: true } });
@@ -150,6 +142,13 @@ export class MigrationJobsService {
         });
         throw error;
       }
+      await this.prisma.executionLog.create({
+        data: {
+          jobId: id,
+          step: 'RESTARTED',
+          output: 'Migration manually restarted. Earlier attempts remain in this history.',
+        },
+      });
     }
     return {
       id,
