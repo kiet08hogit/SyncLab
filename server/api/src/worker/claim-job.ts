@@ -1,6 +1,7 @@
 import type { Client, QueryResult } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import { JobStatus } from '../common/constants';
 import type { PrismaService } from '../prisma/prisma.service';
 
 export type JobWithRepository = Prisma.MigrationJobGetPayload<{
@@ -9,7 +10,8 @@ export type JobWithRepository = Prisma.MigrationJobGetPayload<{
 
 export type ClaimResult =
   | { kind: 'claimed'; record: JobWithRepository }
-  | { kind: 'skipped'; pullRequestUrl: string | null };
+  | { kind: 'skipped'; pullRequestUrl: string | null }
+  | { kind: 'moved' };
 
 /** Ownership may have committed even when the following read or session response fails. */
 export class ClaimAttemptError extends Error {
@@ -77,7 +79,12 @@ export async function claimMigrationJob(
       throw new ClaimAttemptError(token, result.rows[0]?.publication_pending === true, error);
     throw error;
   }
-  if (!result.rowCount) return { kind: 'skipped', pullRequestUrl: record.pullRequestUrl };
+  if (!result.rowCount) {
+    if (record.status === JobStatus.COMPLETED || record.status === JobStatus.CANCELLED) {
+      return { kind: 'skipped', pullRequestUrl: record.pullRequestUrl };
+    }
+    return { kind: 'moved' };
+  }
   if (record.runToken !== token) throw new Error('Migration attempt was superseded');
   return { kind: 'claimed', record };
 }

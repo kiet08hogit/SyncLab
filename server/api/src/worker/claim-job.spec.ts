@@ -86,6 +86,21 @@ it('does not treat another owner as publication-uncertain when the claim respons
   }
 });
 
+it('does not report a restart-token miss as a terminal job', async () => {
+  const connection = { query: jest.fn().mockResolvedValue({ rowCount: 0 }) };
+  const prisma = {
+    migrationJob: {
+      findUniqueOrThrow: jest.fn().mockResolvedValue({
+        status: 'QUEUED',
+        pullRequestUrl: 'https://github.com/acme/widgets/pull/1',
+      }),
+    },
+  };
+  await expect(
+    claimMigrationJob(prisma as never, 'job', connection as never, 'old-token'),
+  ).resolves.toEqual({ kind: 'moved' });
+});
+
 it.each(['COMPLETED', 'CANCELLED'])(
   'skips a %s job without assigning ownership',
   async (status) => {

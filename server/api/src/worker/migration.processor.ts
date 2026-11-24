@@ -77,14 +77,11 @@ export class MigrationProcessor extends WorkerHost {
       if (previous.runToken) await this.sandbox.cleanupRun(`${jobId}-${previous.runToken}`);
       signal.throwIfAborted();
       claimed = await claimMigrationJob(this.prisma, jobId, client, job.data.restartToken ?? null);
+      if (claimed.kind === 'moved') return;
       if (claimed.kind === 'skipped') {
         signal.throwIfAborted();
-        await this.log(jobId, [
-          {
-            step: LogStep.SKIPPED,
-            output: `Job is already terminal${claimed.pullRequestUrl ? ` (${claimed.pullRequestUrl})` : ''}.`,
-          },
-        ]);
+        const url = claimed.pullRequestUrl;
+        await this.insertTerminalLog(jobId, `Job is already terminal${url ? ` (${url})` : ''}.`);
         return;
       }
 
@@ -139,7 +136,7 @@ export class MigrationProcessor extends WorkerHost {
         llm,
       };
 
-      await this.logWhileOwned(jobId, record.runToken, [
+      await this.insertLogsWhileOwned(jobId, record.runToken, [
         { step: LogStep.STARTED, output: `Starting migration for ${params.repoFullName}` },
       ]);
 
@@ -159,7 +156,7 @@ export class MigrationProcessor extends WorkerHost {
         `${jobId}-${record.runToken}`,
         params,
         async (steps) => {
-          await this.logWhileOwned(jobId, record.runToken, steps);
+          await this.insertLogsWhileOwned(jobId, record.runToken, steps);
           await checkCancellation();
         },
         async () => {
@@ -210,7 +207,7 @@ export class MigrationProcessor extends WorkerHost {
           await this.failFinalUnclaimedAttempt(job, error, signal, previousToken);
           throw error;
         }
-        if (claimed?.kind !== 'skipped') {
+        if (claimed?.kind !== 'skipped' && claimed?.kind !== 'moved') {
           await this.failFinalUnclaimedAttempt(job, error, signal, previousToken);
         }
         throw error;
@@ -349,33 +346,34 @@ export class MigrationProcessor extends WorkerHost {
     }));
   }
 
-  private async logWhileOwned(
+  private async insertLogsWhileOwned(
     jobId: string,
     runToken: string | null,
     steps: StepLog[],
   ): Promise<void> {
-    if (steps.length === 0) return;
-    const current = await this.prisma.migrationJob.findUniqueOrThrow({
-      where: { id: jobId },
-      select: { runToken: true },
-    });
-    if (current.runToken !== runToken) return;
-    await this.log(jobId, steps);
+    for (const step of steps) {
+      const output =
+        step.exitCode === undefined ? step.output : `[exit ${step.exitCode}]\n${step.output}`;
+      await this.prisma.$executeRaw`
+        INSERT INTO execution_logs (job_id, step, output)
+        SELECT id, ${step.step}, ${output}
+        FROM migration_jobs
+        WHERE id = ${jobId}::uuid
+          AND run_token IS NOT DISTINCT FROM ${runToken ?? null}::uuid
+        FOR UPDATE
+      `;
+    }
   }
 
-  private async log(jobId: string, steps: StepLog[]): Promise<void> {
-    if (steps.length === 0) {
-      return;
-    }
-
-    await this.prisma.executionLog.createMany({
-      data: steps.map((step) => ({
-        jobId,
-        step: step.step,
-        output:
-          step.exitCode === undefined ? step.output : `[exit ${step.exitCode}]\n${step.output}`,
-      })),
-    });
+  private async insertTerminalLog(jobId: string, output: string): Promise<void> {
+    await this.prisma.$executeRaw`
+      INSERT INTO execution_logs (job_id, step, output)
+      SELECT id, ${LogStep.SKIPPED}, ${output}
+      FROM migration_jobs
+      WHERE id = ${jobId}::uuid
+        AND status IN (${JobStatus.COMPLETED}, ${JobStatus.CANCELLED})
+      FOR UPDATE
+    `;
   }
 
   /**
@@ -393,23 +391,25 @@ export class MigrationProcessor extends WorkerHost {
     retrying: boolean,
     publicationUncertain = false,
   ): Promise<void> {
+    const status = retrying
+      ? publicationUncertain
+        ? JobStatus.PUBLISHING
+        : JobStatus.QUEUED
+      : JobStatus.FAILED;
     try {
-      await this.prisma.migrationJob.update({
-        where: {
-          id: jobId,
-          runToken,
-          status: { in: [JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
-        },
-        data: {
-          status: retrying
-            ? publicationUncertain
-              ? JobStatus.PUBLISHING
-              : JobStatus.QUEUED
-            : JobStatus.FAILED,
-          errorMessage: message,
-        },
-      });
-      await this.log(jobId, [{ step: LogStep.FAILED, output: message }]);
+      await this.prisma.$executeRaw`
+        WITH updated AS (
+          UPDATE migration_jobs
+          SET status = ${status}, error_message = ${message}, updated_at = now()
+          WHERE id = ${jobId}::uuid
+            AND run_token IS NOT DISTINCT FROM ${runToken ?? null}::uuid
+            AND status IN (${JobStatus.IN_PROGRESS}, ${JobStatus.PUBLISHING})
+          RETURNING id
+        )
+        INSERT INTO execution_logs (job_id, step, output)
+        SELECT id, ${LogStep.FAILED}, ${message}
+        FROM updated
+      `;
     } catch (error: unknown) {
       this.logger.error(`Could not record failure for job ${jobId}: ${String(error)}`);
     }
@@ -432,16 +432,37 @@ export class MigrationProcessor extends WorkerHost {
         });
         runToken = current.runToken;
       }
-      const { count } = await this.prisma.migrationJob.updateMany({
-        where: {
-          id: job.data.jobId,
-          restartToken: job.data.restartToken ?? null,
-          status: { in: [JobStatus.QUEUED, JobStatus.IN_PROGRESS, JobStatus.PUBLISHING] },
-          ...(runToken !== undefined ? { runToken } : {}),
-        },
-        data: { status: JobStatus.FAILED, errorMessage: message },
-      });
-      if (count) await this.log(job.data.jobId, [{ step: LogStep.FAILED, output: message }]);
+      const restartToken = job.data.restartToken ?? null;
+      if (runToken !== undefined) {
+        await this.prisma.$executeRaw`
+          WITH updated AS (
+            UPDATE migration_jobs
+            SET status = ${JobStatus.FAILED}, error_message = ${message}, updated_at = now()
+            WHERE id = ${job.data.jobId}::uuid
+              AND restart_token IS NOT DISTINCT FROM ${restartToken}::uuid
+              AND status IN (${JobStatus.QUEUED}, ${JobStatus.IN_PROGRESS}, ${JobStatus.PUBLISHING})
+              AND run_token IS NOT DISTINCT FROM ${runToken}::uuid
+            RETURNING id
+          )
+          INSERT INTO execution_logs (job_id, step, output)
+          SELECT id, ${LogStep.FAILED}, ${message}
+          FROM updated
+        `;
+      } else {
+        await this.prisma.$executeRaw`
+          WITH updated AS (
+            UPDATE migration_jobs
+            SET status = ${JobStatus.FAILED}, error_message = ${message}, updated_at = now()
+            WHERE id = ${job.data.jobId}::uuid
+              AND restart_token IS NOT DISTINCT FROM ${restartToken}::uuid
+              AND status IN (${JobStatus.QUEUED}, ${JobStatus.IN_PROGRESS}, ${JobStatus.PUBLISHING})
+            RETURNING id
+          )
+          INSERT INTO execution_logs (job_id, step, output)
+          SELECT id, ${LogStep.FAILED}, ${message}
+          FROM updated
+        `;
+      }
     } catch (recordError: unknown) {
       this.logger.error(
         `Could not record failure for job ${job.data.jobId}: ${String(recordError)}`,
