@@ -1,6 +1,35 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { MigrationJobsService } from './migration-jobs.service';
 import type { Caller } from './api-auth.guard';
+
+const STATUSES = ['QUEUED', 'IN_PROGRESS', 'PUBLISHING', 'CANCELLED', 'FAILED', 'COMPLETED'];
+
+/** Applies the restart insert the way the database would: an unfenced statement still writes. */
+function applyOwnedRestartLog(
+  row: { status: string; restartToken: string | null },
+  logs: string[],
+  strings: readonly string[],
+  values: unknown[],
+): number {
+  const sql = strings.join(' ');
+  if (!sql.includes('INSERT INTO execution_logs')) return 0;
+  const checksStatus = sql.includes('status');
+  const checksToken = sql.includes('restart_token');
+  const boundStatuses = STATUSES.filter((status) => values.includes(status));
+  const statusOk = !checksStatus
+    ? true
+    : boundStatuses.length > 0
+      ? boundStatuses.includes(row.status)
+      : new RegExp(`status\\s*=\\s*'${row.status}'`).test(sql);
+  const tokenOk = !checksToken
+    ? true
+    : row.restartToken !== null &&
+      (values.includes(row.restartToken) || sql.includes(row.restartToken));
+  if (!statusOk || !tokenOk) return 0;
+  const step = values.find((value) => value === 'RESTARTED');
+  logs.push(typeof step === 'string' ? step : 'LOG');
+  return 1;
+}
 
 const writer = {
   kind: 'user',
@@ -20,6 +49,7 @@ function setup(job: unknown, count = 1) {
     $transaction: jest.fn((run: (value: typeof tx) => unknown) => run(tx)),
     migrationJob: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     executionLog: { create: jest.fn().mockResolvedValue({}) },
+    $executeRaw: jest.fn().mockResolvedValue(1),
   };
   return { service: new MigrationJobsService(queue as never, prisma as never), tx, queue, prisma };
 }
@@ -48,16 +78,24 @@ it.each(['dependency', 'api_change'])(
       data: { status: 'QUEUED', errorMessage: null, restartToken: expect.any(String) as string },
     });
     expect(tx.executionLog.create).not.toHaveBeenCalled();
+    expect(prisma.executionLog.create).not.toHaveBeenCalled();
     expect(queue.add).toHaveBeenCalledTimes(1);
-    expect(prisma.executionLog.create).toHaveBeenCalledWith({
-      data: {
-        jobId: 'job',
-        step: 'RESTARTED',
-        output: 'Migration manually restarted. Earlier attempts remain in this history.',
-      },
-    });
+    const statement = prisma.$executeRaw.mock.calls[0] as [readonly string[], ...unknown[]];
+    const values = statement.slice(1);
+    expect(statement[0].join(' ')).toContain('INSERT INTO execution_logs');
+    expect(values).toEqual(
+      expect.arrayContaining([
+        'RESTARTED',
+        'QUEUED',
+        'Migration manually restarted. Earlier attempts remain in this history.',
+        'job',
+      ]),
+    );
+    const restartToken = (tx.migrationJob.updateMany.mock.calls[0][0] as { data: { restartToken: string } })
+      .data.restartToken;
+    expect(values).toContain(restartToken);
     expect(queue.add.mock.invocationCallOrder[0]).toBeLessThan(
-      prisma.executionLog.create.mock.invocationCallOrder[0],
+      prisma.$executeRaw.mock.invocationCallOrder[0],
     );
   },
 );
@@ -70,6 +108,7 @@ it('does not enqueue twice after another request wins the restart', async () => 
   expect(queue.add).not.toHaveBeenCalled();
   expect(tx.executionLog.create).not.toHaveBeenCalled();
   expect(prisma.executionLog.create).not.toHaveBeenCalled();
+  expect(prisma.$executeRaw).not.toHaveBeenCalled();
 });
 it('does not restart an existing active job', async () => {
   const { service, queue } = setup({ status: 'IN_PROGRESS' });
@@ -108,6 +147,98 @@ it('restores cancellation if the restart cannot be queued', async () => {
     data: { status: 'CANCELLED', errorMessage: 'Could not queue restart. Try again.' },
   });
   expect(prisma.executionLog.create).not.toHaveBeenCalled();
+  expect(prisma.$executeRaw).not.toHaveBeenCalled();
+});
+
+function trackedRestart() {
+  const row = {
+    status: 'CANCELLED',
+    publicationPending: false,
+    restartToken: null as string | null,
+    repository: { fullName: 'acme/web' },
+  };
+  const logs: string[] = [];
+  type Write = { where: { status?: string; restartToken?: string }; data: Partial<typeof row> };
+  const updateMany = jest.fn((args: Write) => {
+    if (
+      args.where.status !== row.status ||
+      (args.where.restartToken !== undefined && args.where.restartToken !== row.restartToken)
+    )
+      return Promise.resolve({ count: 0 });
+    Object.assign(row, args.data);
+    return Promise.resolve({ count: 1 });
+  });
+  const tx = {
+    migrationJob: {
+      findFirst: jest.fn(() => Promise.resolve({ ...row })),
+      updateMany,
+      findFirstOrThrow: jest.fn(() => Promise.resolve({ ...row })),
+    },
+    executionLog: { create: jest.fn().mockResolvedValue({}) },
+  };
+  const prisma = {
+    $transaction: (run: (value: typeof tx) => unknown) => run(tx),
+    migrationJob: { updateMany },
+    executionLog: { create: jest.fn().mockResolvedValue({}) },
+    $executeRaw: jest.fn((strings: readonly string[], ...values: unknown[]) =>
+      applyOwnedRestartLog(row, logs, strings, values),
+    ),
+  };
+  const queue = { add: jest.fn().mockResolvedValue({}) };
+  return { row, logs, tx, queue, service: new MigrationJobsService(queue as never, prisma as never) };
+}
+
+it('records the restart only while this token still owns the queued job', async () => {
+  const { service, logs } = trackedRestart();
+  await expect(service.restart(writer, 'job')).resolves.toEqual({
+    id: 'job',
+    status: 'QUEUED',
+    queued: true,
+  });
+  expect(logs).toEqual(['RESTARTED']);
+});
+
+it('does not record a restart when cancellation wins during enqueue', async () => {
+  const { service, queue, row, logs } = trackedRestart();
+  queue.add.mockImplementation(async () => {
+    row.status = 'CANCELLED';
+  });
+  await expect(service.restart(writer, 'job')).resolves.toEqual({
+    id: 'job',
+    status: 'QUEUED',
+    queued: true,
+  });
+  expect(row.status).toBe('CANCELLED');
+  expect(logs).toEqual([]);
+});
+
+it('does not record a restart after a newer token owns the queued job', async () => {
+  const { service, queue, row, logs } = trackedRestart();
+  queue.add.mockImplementation(async () => {
+    row.restartToken = 'replacement-token';
+  });
+  await expect(service.restart(writer, 'job')).resolves.toMatchObject({ queued: true });
+  expect(logs).toEqual([]);
+});
+
+it('returns the queued restart when the audit row cannot be written', async () => {
+  const { service, prisma } = setup({
+    status: 'CANCELLED',
+    publicationPending: false,
+    repository: { fullName: 'acme/web' },
+  });
+  prisma.$executeRaw.mockRejectedValue(new Error('db down'));
+  const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+  try {
+    await expect(service.restart(writer, 'job')).resolves.toEqual({
+      id: 'job',
+      status: 'QUEUED',
+      queued: true,
+    });
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('Could not record restart for job job'));
+  } finally {
+    error.mockRestore();
+  }
 });
 
 it('does not let a failed earlier enqueue cancel a newer restart', async () => {
@@ -132,10 +263,14 @@ it('does not let a failed earlier enqueue cancel a newer restart', async () => {
     migrationJob: { findFirst: jest.fn(() => Promise.resolve({ ...row })), updateMany },
     executionLog: { create: jest.fn().mockResolvedValue({}) },
   };
+  const logs: string[] = [];
   const prisma = {
     $transaction: (run: (value: typeof tx) => unknown) => run(tx),
     migrationJob: { updateMany },
     executionLog: { create: jest.fn().mockResolvedValue({}) },
+    $executeRaw: jest.fn((strings: readonly string[], ...values: unknown[]) =>
+      applyOwnedRestartLog(row, logs, strings, values),
+    ),
   };
   let rejectFirst: (error: Error) => void = () => {};
   let signalEntered: () => void = () => {};
@@ -163,5 +298,6 @@ it('does not let a failed earlier enqueue cancel a newer restart', async () => {
   expect(row.status).toBe('QUEUED');
   expect(row.runToken).toBe('old-attempt');
   expect(tx.executionLog.create).not.toHaveBeenCalled();
-  expect(prisma.executionLog.create).toHaveBeenCalledTimes(1);
+  expect(prisma.executionLog.create).not.toHaveBeenCalled();
+  expect(logs).toEqual(['RESTARTED']);
 });

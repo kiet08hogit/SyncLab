@@ -142,13 +142,19 @@ export class MigrationJobsService {
         });
         throw error;
       }
-      await this.prisma.executionLog.create({
-        data: {
-          jobId: id,
-          step: 'RESTARTED',
-          output: 'Migration manually restarted. Earlier attempts remain in this history.',
-        },
-      });
+      try {
+        await this.prisma.$executeRaw`
+          INSERT INTO execution_logs (job_id, step, output)
+          SELECT id, ${'RESTARTED'}, ${'Migration manually restarted. Earlier attempts remain in this history.'}
+          FROM migration_jobs
+          WHERE id = ${id}::uuid
+            AND status = ${JobStatus.QUEUED}
+            AND restart_token IS NOT DISTINCT FROM ${restartToken}::uuid
+          FOR UPDATE
+        `;
+      } catch (error: unknown) {
+        this.logger.error(`Could not record restart for job ${id}: ${String(error)}`);
+      }
     }
     return {
       id,
