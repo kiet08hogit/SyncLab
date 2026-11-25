@@ -1167,5 +1167,151 @@ describe('MigrationProcessor', () => {
       expect(sandbox.run).not.toHaveBeenCalled();
       expect(prisma.executionLog.createMany).not.toHaveBeenCalled();
     });
+
+    function failOwnershipReadAfter(
+      prisma: { migrationJob: { findUniqueOrThrow: jest.Mock } },
+      successes: number,
+    ) {
+      let reads = 0;
+      prisma.migrationJob.findUniqueOrThrow.mockImplementation(async () => {
+        reads += 1;
+        if (reads <= successes) return { status: JobStatus.IN_PROGRESS, runToken: 'token-1' };
+        throw new Error('row read failed');
+      });
+    }
+
+    function expectOwnedLockFailure(query: jest.Mock, status: string, message: string) {
+      expect(query).toHaveBeenCalledTimes(1);
+      const [sql, values] = query.mock.calls[0] as [string, unknown[]];
+      expect(sql).toContain('UPDATE migration_jobs');
+      expect(sql).toContain('INSERT INTO execution_logs');
+      expect(sql).toContain('run_token IS NOT DISTINCT FROM');
+      expect(sql).not.toContain('restart_token');
+      expect(sql).not.toContain('publication_pending');
+      expect(values).toEqual([
+        status,
+        message,
+        'job-1',
+        'token-1',
+        JobStatus.IN_PROGRESS,
+        JobStatus.PUBLISHING,
+        LogStep.FAILED,
+      ]);
+    }
+
+    function expectNoPoolJobUpdate(prisma: { $executeRaw: jest.Mock }) {
+      expect(
+        rawStatements(prisma).some((statement) => statement.sql.includes('UPDATE migration_jobs')),
+      ).toBe(false);
+    }
+
+    it('records an unrecoverable sandbox failure when the ownership read throws', async () => {
+      jest.mocked(claimMigrationJob).mockResolvedValue(claimed(JobStatus.IN_PROGRESS));
+      const { processor, prisma, sandbox, query } = processorFor(new AbortController().signal, {
+        status: JobStatus.IN_PROGRESS,
+        runToken: 'token-1',
+      });
+      failOwnershipReadAfter(prisma, 2);
+      sandbox.run.mockResolvedValue({ ok: false, error: 'refactor produced no changes' });
+
+      const run = processor.process(attempt(0));
+      await expect(run).rejects.toBeInstanceOf(UnrecoverableError);
+      await expect(run).rejects.toThrow('refactor produced no changes');
+
+      expectOwnedLockFailure(query, JobStatus.FAILED, 'refactor produced no changes');
+      expectNoPoolJobUpdate(prisma);
+    });
+
+    it('keeps a retryable failure queued when the ownership read throws', async () => {
+      jest.mocked(claimMigrationJob).mockResolvedValue(claimed(JobStatus.IN_PROGRESS));
+      const { processor, prisma, sandbox, query } = processorFor(new AbortController().signal, {
+        status: JobStatus.IN_PROGRESS,
+        runToken: 'token-1',
+      });
+      failOwnershipReadAfter(prisma, 2);
+      sandbox.run.mockResolvedValue({ ok: false, error: 'model rate limited', retryable: true });
+
+      const run = processor.process(attempt(0));
+      await expect(run).rejects.toThrow('model rate limited');
+      await expect(run).rejects.not.toBeInstanceOf(UnrecoverableError);
+
+      expectOwnedLockFailure(query, JobStatus.QUEUED, 'model rate limited');
+      expectNoPoolJobUpdate(prisma);
+    });
+
+    it('keeps publication in progress when the ownership read throws before reconciliation', async () => {
+      jest.mocked(claimMigrationJob).mockResolvedValue(claimed(JobStatus.PUBLISHING));
+      const { processor, prisma, sandbox, query } = processorFor(new AbortController().signal, {
+        status: JobStatus.PUBLISHING,
+        runToken: 'token-1',
+      });
+      failOwnershipReadAfter(prisma, 1);
+      (
+        processor as unknown as { githubToken: { getInstallationToken: jest.Mock } }
+      ).githubToken.getInstallationToken.mockRejectedValue(new Error('token unavailable'));
+
+      const run = processor.process(attempt(0));
+      await expect(run).rejects.toThrow('token unavailable');
+
+      expect(sandbox.run).not.toHaveBeenCalled();
+      expectOwnedLockFailure(query, JobStatus.PUBLISHING, 'token unavailable');
+      expectNoPoolJobUpdate(prisma);
+    });
+
+    it('records a final cancellation-check failure when that read throws', async () => {
+      jest.mocked(claimMigrationJob).mockResolvedValue(claimed(JobStatus.IN_PROGRESS));
+      const { processor, prisma, sandbox, query } = processorFor(new AbortController().signal, {
+        status: JobStatus.IN_PROGRESS,
+        runToken: 'token-1',
+      });
+      failOwnershipReadAfter(prisma, 1);
+
+      const run = processor.process(attempt(2));
+      await expect(run).rejects.toThrow('row read failed');
+      await expect(run).rejects.not.toBeInstanceOf(UnrecoverableError);
+
+      expect(sandbox.run).not.toHaveBeenCalled();
+      expectOwnedLockFailure(query, JobStatus.FAILED, 'row read failed');
+      expectNoPoolJobUpdate(prisma);
+    });
+
+    it('writes nothing when the ownership read throws after the lock session died', async () => {
+      const controller = new AbortController();
+      jest.mocked(claimMigrationJob).mockResolvedValue(claimed(JobStatus.IN_PROGRESS));
+      const { processor, prisma, sandbox, query } = processorFor(controller.signal, {
+        status: JobStatus.IN_PROGRESS,
+        runToken: 'token-1',
+      });
+      failOwnershipReadAfter(prisma, 2);
+      sandbox.run.mockImplementation(async () => {
+        controller.abort(new Error('lock session lost'));
+        throw new UnrecoverableError('refactor produced no changes');
+      });
+
+      const run = processor.process(attempt(2));
+      await expect(run).rejects.toBeInstanceOf(UnrecoverableError);
+      await expect(run).rejects.toThrow('refactor produced no changes');
+
+      expect(query).not.toHaveBeenCalled();
+      expectNoPoolJobUpdate(prisma);
+    });
+
+    it('does not use the pool when the lock connection rejects the owned failure', async () => {
+      jest.mocked(claimMigrationJob).mockResolvedValue(claimed(JobStatus.IN_PROGRESS));
+      const { processor, prisma, sandbox, query } = processorFor(new AbortController().signal, {
+        status: JobStatus.IN_PROGRESS,
+        runToken: 'token-1',
+      });
+      failOwnershipReadAfter(prisma, 2);
+      sandbox.run.mockResolvedValue({ ok: false, error: 'refactor produced no changes' });
+      query.mockRejectedValue(new Error('lock session lost'));
+
+      const run = processor.process(attempt(0));
+      await expect(run).rejects.toBeInstanceOf(UnrecoverableError);
+      await expect(run).rejects.toThrow('refactor produced no changes');
+
+      expect(query).toHaveBeenCalledTimes(1);
+      expectNoPoolJobUpdate(prisma);
+    });
   });
 });

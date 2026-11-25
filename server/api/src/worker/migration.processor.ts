@@ -221,7 +221,28 @@ export class MigrationProcessor extends WorkerHost {
       }
       const record = claimed.record;
       const message = error instanceof Error ? error.message : String(error);
-      const current = await this.prisma.migrationJob.findUniqueOrThrow({ where: { id: jobId } });
+      let current: { status: string; runToken: string | null };
+      try {
+        current = await this.prisma.migrationJob.findUniqueOrThrow({ where: { id: jobId } });
+      } catch {
+        if (!signal.aborted) {
+          try {
+            await failOwnedOnLock(
+              client,
+              jobId,
+              record.runToken,
+              message,
+              willRetry(job, error),
+              !publicationReconciled,
+            );
+          } catch (recordError: unknown) {
+            this.logger.error(
+              `Could not record failure for job ${jobId}: ${String(recordError)}`,
+            );
+          }
+        }
+        throw error;
+      }
       if (
         (current.status !== JobStatus.IN_PROGRESS && current.status !== JobStatus.PUBLISHING) ||
         current.runToken !== record.runToken
@@ -477,6 +498,45 @@ export class MigrationProcessor extends WorkerHost {
       );
     }
   }
+}
+
+async function failOwnedOnLock(
+  client: Client,
+  jobId: string,
+  runToken: string | null,
+  message: string,
+  retrying: boolean,
+  publicationUncertain: boolean,
+): Promise<void> {
+  const status = retrying
+    ? publicationUncertain
+      ? JobStatus.PUBLISHING
+      : JobStatus.QUEUED
+    : JobStatus.FAILED;
+  await client.query(
+    `
+    WITH updated AS (
+      UPDATE migration_jobs
+      SET status = $1, error_message = $2, updated_at = now()
+      WHERE id = $3::uuid
+        AND run_token IS NOT DISTINCT FROM $4::uuid
+        AND status IN ($5, $6)
+      RETURNING id
+    )
+    INSERT INTO execution_logs (job_id, step, output)
+    SELECT id, $7, $2
+    FROM updated
+    `,
+    [
+      status,
+      message,
+      jobId,
+      runToken,
+      JobStatus.IN_PROGRESS,
+      JobStatus.PUBLISHING,
+      LogStep.FAILED,
+    ],
+  );
 }
 
 async function failFinalOnLock(
