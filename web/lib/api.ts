@@ -48,13 +48,23 @@ async function json<T>(response: Response): Promise<T> {
 
 export async function listJobs(
   token: string,
-  filter: { status?: JobStatus; repository?: string; query?: string },
+  filter: { status?: JobStatus; repository?: string; query?: string; limit?: number; offset?: number },
 ): Promise<JobWithRepository[]> {
   const search = new URLSearchParams();
+  if (filter.limit !== undefined) search.set("limit", String(filter.limit));
+  if (filter.offset !== undefined) search.set("offset", String(filter.offset));
   if (filter.status) search.set("status", filter.status);
   if (filter.repository) search.set("repo", filter.repository);
   if (filter.query) search.set("q", filter.query);
   return json(await request(token, `/migrations?${search}`));
+}
+
+export async function restartMigration(token: string, id: string): Promise<void> {
+  await json(await request(token, `/migrations/${encodeURIComponent(id)}/restart`, { method: "POST" }));
+}
+
+export async function cancelMigration(token: string, id: string): Promise<void> {
+  await json(await request(token, `/migrations/${encodeURIComponent(id)}/cancel`, { method: "POST" }));
 }
 
 export async function countJobs(token: string): Promise<Record<JobStatus, number>> {

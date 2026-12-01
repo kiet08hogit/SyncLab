@@ -23,6 +23,7 @@ export interface ListMigrationsQuery {
   repo?: string;
   q?: string;
   limit?: string;
+  offset?: string;
 }
 
 export interface CreateMigrationBody {
@@ -64,6 +65,14 @@ function parseLimit(value: string | undefined): number | undefined {
   return limit;
 }
 
+function parseOffset(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) > 1_000_000) {
+    throw new BadRequestException('offset must be an integer from 0 to 1000000');
+  }
+  return Number(value);
+}
+
 function optionalString(value: unknown, field: string): string | undefined {
   if (value === undefined || value === '') {
     return undefined;
@@ -95,6 +104,7 @@ export class MigrationsController {
       repoFullName: optionalString(query.repo, 'repo'),
       query: optionalString(query.q, 'q'),
       limit: parseLimit(query.limit),
+      offset: parseOffset(query.offset),
     });
   }
 
@@ -138,6 +148,18 @@ export class MigrationsController {
       dependencyName,
       targetVersion,
     });
+  }
+
+  @Post(':id/restart')
+  @HttpCode(HttpStatus.ACCEPTED)
+  restartMigration(@CurrentCaller() caller: Caller, @Param('id', ParseUUIDPipe) id: string) {
+    return this.migrationJobs.restart(caller, id);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(HttpStatus.OK)
+  cancelMigration(@CurrentCaller() caller: Caller, @Param('id', ParseUUIDPipe) id: string) {
+    return this.migrationJobs.cancel(caller, id);
   }
 
   @Get(':id')

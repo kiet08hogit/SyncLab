@@ -43,6 +43,6 @@ See [[05 - Self-Maintaining API#Data model]] for the API-specific fields.
   Among API-change jobs, earlier effective dates run first and changes without a date run last.
 
 The worker claims each migration row under a database lock before running Docker phases.
-A completed migration is skipped on later deliveries, and phase logs are append-only.
+A completed or cancelled migration is skipped on later deliveries, and phase logs are append-only.
 Transient model failures may retry with BullMQ backoff; unrecoverable failures stay `FAILED`.
 If queueing a newly created API-change job fails, the database row is marked `FAILED` so it does not remain stuck as `QUEUED`.

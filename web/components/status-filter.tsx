@@ -5,7 +5,7 @@ import { STATUS_META } from "@/components/status-badge";
 import { cn } from "@/lib/utils";
 import type { JobStatus } from "@/lib/types";
 
-const ORDER: JobStatus[] = ["IN_PROGRESS", "QUEUED", "COMPLETED", "FAILED"];
+const ORDER: JobStatus[] = ["IN_PROGRESS", "QUEUED", "COMPLETED", "FAILED", "CANCELLED", "PUBLISHING"];
 
 /**
  * Counts per status that double as the table filter, so the numbers and the
@@ -43,7 +43,7 @@ export function StatusFilter({
   ];
 
   return (
-    <nav aria-label="Filter by status" className="corner-mark grid grid-cols-2 border bg-card sm:grid-cols-5">
+    <nav aria-label="Filter by status" className="corner-mark grid grid-cols-2 border bg-card sm:grid-cols-7">
       {items.map((item, index) => {
         const Icon = item.icon;
         return (

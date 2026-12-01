@@ -16,6 +16,7 @@ A web dashboard in `web/` shows every migration job, its progress through the pi
 - [Low-level workflow](#low-level-workflow)
 - [Dashboard](#dashboard)
 - [Data model](#data-model)
+- [Job operations](#job-operations)
 - [Failure handling and retries](#failure-handling-and-retries)
 - [Repository layout](#repository-layout)
 - [Getting started](#getting-started)
@@ -133,7 +134,7 @@ sequenceDiagram
     GW-->>Src: 202 Accepted {id, status, queued}
 
     Q->>WK: deliver job
-    WK->>DB: SELECT ... FOR UPDATE, set IN_PROGRESS
+    WK->>DB: advisory lock, then claim IN_PROGRESS or PUBLISHING
     WK->>WK: mint short-lived GitHub installation token
 
     WK->>SB: prepare
@@ -158,12 +159,13 @@ sequenceDiagram
     end
 
     alt tests and validation passed
+        WK->>DB: set PUBLISHING and publication pending; cancellation closes
         WK->>SB: publish
         SB->>GH: fresh clone at the prepared commit, push branch, open pull request
         WK->>DB: COMPLETED + pull_request_url
     else tests failed, validation failed, refactor failed, or nothing changed
-        WK->>DB: error_message, QUEUED if BullMQ will retry, else FAILED
-        WK->>Q: retry only if the failure is transient (model rate limit)
+        WK->>DB: error_message; QUEUED while attempts remain, else FAILED once this attempt holds the lock
+        WK->>Q: retry only when the failure is transient
     end
 ```
 
@@ -246,7 +248,7 @@ flowchart TD
     S -- FAILED --> R{"UPDATE status FAILED to QUEUED<br/>where still FAILED"}
     R -- "row updated" --> ENQ
     R -- "another trigger won" --> NQ
-    S -- "QUEUED / IN_PROGRESS / COMPLETED" --> NQ["202 {queued: false}"]
+    S -- "anything but FAILED" --> NQ["202 {queued: false}"]
     ENQ --> Q1["202 {queued: true}"]
 ```
 
@@ -268,24 +270,34 @@ Code: `server/api/src/worker/migration.processor.ts` and `claim-job.ts`.
 ```mermaid
 stateDiagram-v2
     [*] --> QUEUED: gateway creates job
-    QUEUED --> IN_PROGRESS: worker claims row (SELECT ... FOR UPDATE)
-    IN_PROGRESS --> COMPLETED: tests and validation passed, PR opened
-    IN_PROGRESS --> QUEUED: transient failure, BullMQ attempts left (error_message recorded)
-    IN_PROGRESS --> FAILED: last attempt or unrecoverable failure (error_message recorded)
-    FAILED --> QUEUED: trigger received again for same repo, dependency, version
-    COMPLETED --> COMPLETED: later deliveries are skipped (SKIPPED log)
+    QUEUED --> IN_PROGRESS: claim on the advisory lock
+    QUEUED --> PUBLISHING: claim while publication is still pending
+    QUEUED --> CANCELLED: writer cancels
+    IN_PROGRESS --> CANCELLED: writer cancels before publication
+    IN_PROGRESS --> PUBLISHING: checks passed and cancellation closes
+    PUBLISHING --> COMPLETED: pull request opened or found
+    IN_PROGRESS --> QUEUED: transient failure, attempts left
+    PUBLISHING --> QUEUED: transient failure after recovery, publication pending stays set
+    IN_PROGRESS --> FAILED: final or unrecoverable failure while this attempt holds the lock
+    PUBLISHING --> FAILED: same failure, publication pending stays set
+    FAILED --> QUEUED: same dependency trigger again
+    CANCELLED --> QUEUED: explicit restart
+    COMPLETED --> COMPLETED: redelivery writes SKIPPED
+    CANCELLED --> CANCELLED: redelivery writes SKIPPED
     COMPLETED --> [*]
 ```
 
 For each job the worker:
 
-1. Locks the `migration_jobs` row in a transaction.
-   If the job is already `COMPLETED`, it writes a `SKIPPED` log and stops; otherwise it sets `IN_PROGRESS`.
+1. Takes a PostgreSQL advisory session lock for the job, then claims the row on that connection.
+   `COMPLETED` and `CANCELLED` rows are left unchanged and get a `SKIPPED` log.
+   A row with publication still pending is claimed as `PUBLISHING`; otherwise the claim sets `IN_PROGRESS`.
+   The delivery's restart token has to match the row.
 2. Mints a GitHub App installation token (or falls back to `GITHUB_TOKEN` for local development).
    The App private key never leaves the worker.
 3. With a hosted `LLM_PROVIDER`, refuses to start without its key (`GEMINI_API_KEY` or `ANTHROPIC_API_KEY`, unrecoverable).
-4. Checks the sandbox image exists locally, creates a named volume `synclab-job-<jobId>`, and runs the phases below.
-5. Appends every phase's step logs to `execution_logs`, then removes every container and the volume, whatever the outcome.
+4. Checks the sandbox image exists locally, creates a named volume `synclab-job-<jobId>-<runToken>`, and runs the phases below.
+5. Appends every phase's step logs to `execution_logs` only while this attempt still owns the row, then removes every container and the volume, whatever the outcome.
 
 ### 3. Sandbox phase loop
 
@@ -293,7 +305,7 @@ Code: `server/api/src/worker/sandbox/docker-sandbox.service.ts` (orchestration) 
 
 ```mermaid
 flowchart TD
-    START(["Create volume synclab-job-id"]) --> PREP["prepare"]
+    START(["Create volume synclab-job-id-runToken"]) --> PREP["prepare"]
     PREP -- failed --> F1["FAILED, not retried"]
     PREP -- ok --> VBASE["validate (baseline)"]
     VBASE -- failed --> F1
@@ -473,7 +485,7 @@ Before the monitor has stored an OpenAI spec, and for every other job, the check
 
 Each container prints one final line, `##SYNCLAB_RESULT##{json}`, describing `{phase, ok, error, steps, data}`.
 The worker scans the logs from the end, so repository output that happens to contain the sentinel cannot shadow the real result.
-If no result line appears (for example, the container was killed), the raw log becomes the failure record.
+If the phase exits with no result line, the raw log becomes the failure record. A job-lock abort during the wait throws that abort reason instead, so the attempt stays `QUEUED` while attempts remain, is `FAILED` only on the final attempt, and keeps publication pending. A model or test result stays as the phase reported it, including when that result is not retryable.
 
 ## Dashboard
 
@@ -532,7 +544,11 @@ erDiagram
         varchar dependency_name "dependency jobs only, nullable"
         varchar target_version "dependency jobs only, nullable"
         uuid breaking_change_id FK "api_change jobs only, nullable"
-        varchar status "QUEUED, IN_PROGRESS, COMPLETED, FAILED"
+        varchar status "QUEUED, IN_PROGRESS, PUBLISHING, CANCELLED, COMPLETED, FAILED"
+        boolean publication_pending
+        uuid restart_token
+        uuid run_token
+        int attempts_started
         varchar pull_request_url
         text error_message
         timestamptz created_at
@@ -542,7 +558,7 @@ erDiagram
     EXECUTION_LOGS {
         uuid id PK
         uuid job_id FK
-        varchar step "STARTED, CLONE, CHANGELOG, INSTALL, BASELINE, UPGRADE, REFACTOR, TEST, VALIDATE, PR, SKIPPED, FAILED"
+        varchar step "STARTED, CLONE, CHANGELOG, INSTALL, BASELINE, UPGRADE, REFACTOR, TEST, VALIDATE, PR, SKIPPED, FAILED, CANCELLED, RESTARTED"
         text output
         timestamptz created_at
     }
@@ -629,6 +645,28 @@ Only the newest completed scan of a repository keeps its `api_usages`; completin
 `api_source_snapshots` gets a row only when a source's extracted text changes, and `breaking_changes` is unique on `(provider_id, kind, subject_key)`, so reading the same retirement again updates it instead of adding one.
 `api_impacts` is unique on `(breaking_change_id, repository_id)` and holds the files a confirmed change affects in that repository.
 
+## Job operations
+
+The dashboard shows 25 jobs per page and keeps status, repository and search filters in pagination links.
+`GET /migrations` accepts `limit` (1 to 500) and `offset` (0 to 1,000,000), ordered by creation time and job ID descending.
+Job details show the job ID, migration type and persisted number of worker attempts started.
+
+`POST /migrations/:id/cancel` cancels queued or running jobs for callers with repository write, maintain or admin permission, or a service token.
+Repeated cancellation succeeds without adding another audit log.
+A running sandbox finishes its current phase, then cleans up without starting another phase.
+An atomic transition to `PUBLISHING` closes cancellation before pull-request creation; finished or publishing jobs return 409 on cancellation.
+Cancelled jobs remain in history and are skipped on queue redelivery and automatic triggers.
+Repository writers can explicitly restart a cancelled dependency or API-change job with **Restart migration**, through `POST /migrations/:id/restart`.
+Restart reuses the same job and retains its earlier execution logs.
+The `RESTARTED` log is written after that queue add succeeds for this restart token, while the status is `QUEUED`, `IN_PROGRESS`, or `PUBLISHING`.
+A failed queue add leaves the job cancelled and the page shows `Could not queue restart. Try again.`
+Publishing redelivery preserves the publishing state, and per-attempt tokens prevent a stale worker from overwriting a newer attempt's state.
+A PostgreSQL advisory session lock serializes worker attempts for each job, and recovery removes orphan sandbox containers from the previous attempt before starting another.
+Publication uncertainty survives exhausted retries, so a later retry reconciles the pull request before running again.
+When that check finds no pull request, cancellation stays unavailable through the rerun and any backoff that follows.
+While a `QUEUED` job still has publication pending, the page explains that cancellation is closed and does not offer Cancel.
+Deploy the job-operations database migration before starting the updated gateway and worker.
+
 ## Failure handling and retries
 
 BullMQ is configured with 3 attempts and exponential backoff starting at 2 minutes.
@@ -645,12 +683,17 @@ Only failures that could succeed on a later try are retried; everything else is 
 | Test suite already fails before the upgrade (a dependency job) or before the migration (an API-change job) | `FAILED` | no |
 | Tests or validation still failing after `LLM_MAX_ATTEMPTS` | `FAILED` | no |
 | Refactor produced no changes | `FAILED` | no |
-| Infrastructure errors (Docker, GitHub token, database) | `QUEUED` while retrying, then `FAILED` | yes |
-| Already `COMPLETED` when claimed | unchanged | no (logged as `SKIPPED`) |
+| Infrastructure errors (Docker, GitHub token, database) | while retrying, `QUEUED` after publication is reconciled, otherwise `PUBLISHING`; then `FAILED` | yes |
+| Already `COMPLETED` or `CANCELLED` when claimed | unchanged | no (logged as `SKIPPED`) |
+
+A final attempt marks the job `FAILED` only after it holds the job lock, and leaves publication pending set.
+A connect failure, a lock another worker still holds, or a lock session that dies after this attempt has read a null run token leaves the row unchanged.
+The worker does not apply a run token read after that session has died to a later owner.
 
 A failed dependency job can also be retried by triggering the same repository, dependency and version again.
-The **Retry migration** button on that job's page does exactly that, through `POST /migrations`.
-An API-change job stays as it is once it exists, including when it has `FAILED`.
+The **Retry migration** button on a failed dependency job does that, through `POST /migrations`.
+A cancelled job uses **Restart migration** instead, described above, including an API-change job.
+An API-change job is not queued again by its original trigger once it exists, including when it has `FAILED`.
 
 ## Repository layout
 

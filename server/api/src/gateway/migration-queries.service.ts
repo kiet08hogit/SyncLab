@@ -38,6 +38,7 @@ export interface MigrationJobOut {
   breakingChangeId: string | null;
   /** Set for an api_change job only. */
   breakingChange: MigrationChangeOut | null;
+  attemptsStarted: number;
   status: string;
   pullRequestUrl: string | null;
   errorMessage: string | null;
@@ -52,6 +53,8 @@ export interface MigrationJobSummary extends MigrationJobOut {
 }
 
 export interface MigrationJobDetail extends MigrationJobOut {
+  canCancel: boolean;
+  canRestart: boolean;
   executionLogs: Array<{
     id: string;
     jobId: string;
@@ -79,6 +82,7 @@ export interface JobFilter {
   repoFullName?: string;
   query?: string;
   limit?: number;
+  offset?: number;
 }
 
 const CHANGE_INCLUDE = {
@@ -155,12 +159,14 @@ export class MigrationQueriesService {
             }
           : {}),
       },
+      omit: { runToken: true, restartToken: true },
       include: {
         repository: true,
         breakingChange: CHANGE_INCLUDE,
         executionLogs: { select: { step: true }, orderBy: { createdAt: 'asc' } },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: filter.offset ?? 0,
       take: Math.min(filter.limit ?? DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT),
     });
 
@@ -184,6 +190,8 @@ export class MigrationQueriesService {
       IN_PROGRESS: 0,
       COMPLETED: 0,
       FAILED: 0,
+      CANCELLED: 0,
+      PUBLISHING: 0,
     };
     for (const group of groups) {
       if (group.status in counts) {
@@ -196,6 +204,7 @@ export class MigrationQueriesService {
   async findDetail(caller: Caller, id: string): Promise<MigrationJobDetail | null> {
     const job = await this.prisma.migrationJob.findFirst({
       where: { id, repository: scope(caller) },
+      omit: { runToken: true, restartToken: true },
       include: {
         repository: true,
         breakingChange: CHANGE_INCLUDE,
@@ -208,6 +217,16 @@ export class MigrationQueriesService {
 
     return {
       ...job,
+      canRestart:
+        job.status === JobStatus.CANCELLED &&
+        !job.publicationPending &&
+        (caller.kind === 'service' ||
+          caller.repositories.get(job.repository.githubRepoId)?.canManageJobs === true),
+      canCancel:
+        !job.publicationPending &&
+        (job.status === JobStatus.QUEUED || job.status === JobStatus.IN_PROGRESS) &&
+        (caller.kind === 'service' ||
+          caller.repositories.get(job.repository.githubRepoId)?.canManageJobs === true),
       breakingChange: changeOut(job.breakingChange),
       repository: repositoryOut(job.repository),
     };
@@ -299,7 +318,11 @@ export class MigrationQueriesService {
       entry.jobCount += count;
       if (group.status === JobStatus.COMPLETED) entry.completed += count;
       if (group.status === JobStatus.FAILED) entry.failed += count;
-      if (group.status === JobStatus.QUEUED || group.status === JobStatus.IN_PROGRESS) {
+      if (
+        group.status === JobStatus.QUEUED ||
+        group.status === JobStatus.IN_PROGRESS ||
+        group.status === JobStatus.PUBLISHING
+      ) {
         entry.active += count;
       }
       const updated = group._max.updatedAt;

@@ -42,7 +42,11 @@ const ONE_PAGE_ROUTES = {
           : [],
     }),
   '/user/installations/1/repositories': () =>
-    json({ repositories: [{ id: 42, full_name: 'acme/widgets', private: true }] }),
+    json({
+      repositories: [
+        { id: 42, full_name: 'acme/widgets', private: true, permissions: { push: true } },
+      ],
+    }),
   '/user/installations/2/repositories': () =>
     json({ repositories: [{ id: 43, full_name: 'legacy/app', private: false }] }),
 };
@@ -57,7 +61,13 @@ describe('GithubUserService', () => {
 
     expect(user.login).toBe('octocat');
     expect([...user.repositories.values()]).toEqual([
-      { githubRepoId: 42n, fullName: 'acme/widgets', installationId: 1n, private: true },
+      {
+        githubRepoId: 42n,
+        fullName: 'acme/widgets',
+        installationId: 1n,
+        private: true,
+        canManageJobs: true,
+      },
     ]);
   });
 

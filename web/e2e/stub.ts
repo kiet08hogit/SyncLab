@@ -26,8 +26,8 @@ const USERS: Record<string, { login: string; id: number; name: string }> = {
 
 export const INSTALLATION_ID = 501;
 export const REPOSITORIES = [
-  { id: 9001, full_name: "acme/web", private: false },
-  { id: 9002, full_name: "acme/api", private: true },
+  { id: 9001, full_name: "acme/web", private: false, permissions: { push: true } },
+  { id: 9002, full_name: "acme/api", private: true, permissions: { push: true } },
 ];
 
 const PACKAGE_JSON: Record<string, unknown> = {
