@@ -93,8 +93,10 @@ it.each(['dependency', 'api_change'])(
         'job',
       ]),
     );
-    const restartToken = (tx.migrationJob.updateMany.mock.calls[0][0] as { data: { restartToken: string } })
-      .data.restartToken;
+    const updateCalls = tx.migrationJob.updateMany.mock.calls as Array<
+      [{ data: { restartToken: string } }]
+    >;
+    const restartToken = updateCalls[0][0].data.restartToken;
     expect(values).toContain(restartToken);
     expect(queue.add.mock.invocationCallOrder[0]).toBeLessThan(
       prisma.$executeRaw.mock.invocationCallOrder[0],
@@ -196,7 +198,13 @@ function trackedRestart() {
     ),
   };
   const queue = { add: jest.fn().mockResolvedValue({}) };
-  return { row, logs, tx, queue, service: new MigrationJobsService(queue as never, prisma as never) };
+  return {
+    row,
+    logs,
+    tx,
+    queue,
+    service: new MigrationJobsService(queue as never, prisma as never),
+  };
 }
 
 it('records the restart only while this token still owns the queued job', async () => {
@@ -213,7 +221,7 @@ it.each(['IN_PROGRESS', 'PUBLISHING'])(
   'records the restart when this token is already claimed as %s',
   async (status) => {
     const { service, queue, row, logs } = trackedRestart();
-    queue.add.mockImplementation(async () => {
+    queue.add.mockImplementation(() => {
       row.status = status;
     });
     await expect(service.restart(writer, 'job')).resolves.toMatchObject({ queued: true });
@@ -224,7 +232,7 @@ it.each(['IN_PROGRESS', 'PUBLISHING'])(
 
 it('does not record a restart when cancellation wins during enqueue', async () => {
   const { service, queue, row, logs } = trackedRestart();
-  queue.add.mockImplementation(async () => {
+  queue.add.mockImplementation(() => {
     row.status = 'CANCELLED';
   });
   await expect(service.restart(writer, 'job')).resolves.toEqual({
@@ -238,7 +246,7 @@ it('does not record a restart when cancellation wins during enqueue', async () =
 
 it('does not record a restart after a newer token owns the queued job', async () => {
   const { service, queue, row, logs } = trackedRestart();
-  queue.add.mockImplementation(async () => {
+  queue.add.mockImplementation(() => {
     row.restartToken = 'replacement-token';
   });
   await expect(service.restart(writer, 'job')).resolves.toMatchObject({ queued: true });
@@ -259,7 +267,9 @@ it('returns the queued restart when the audit row cannot be written', async () =
       status: 'QUEUED',
       queued: true,
     });
-    expect(error).toHaveBeenCalledWith(expect.stringContaining('Could not record restart for job job'));
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('Could not record restart for job job'),
+    );
   } finally {
     error.mockRestore();
   }

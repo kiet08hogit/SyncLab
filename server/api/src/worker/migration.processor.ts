@@ -236,9 +236,7 @@ export class MigrationProcessor extends WorkerHost {
               !publicationReconciled,
             );
           } catch (recordError: unknown) {
-            this.logger.error(
-              `Could not record failure for job ${jobId}: ${String(recordError)}`,
-            );
+            this.logger.error(`Could not record failure for job ${jobId}: ${String(recordError)}`);
           }
         }
         throw error;
@@ -527,15 +525,7 @@ async function failOwnedOnLock(
     SELECT id, $7, $2
     FROM updated
     `,
-    [
-      status,
-      message,
-      jobId,
-      runToken,
-      JobStatus.IN_PROGRESS,
-      JobStatus.PUBLISHING,
-      LogStep.FAILED,
-    ],
+    [status, message, jobId, runToken, JobStatus.IN_PROGRESS, JobStatus.PUBLISHING, LogStep.FAILED],
   );
 }
 

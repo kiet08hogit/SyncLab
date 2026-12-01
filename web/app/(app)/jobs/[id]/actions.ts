@@ -12,10 +12,10 @@ export interface RetryJobState {
 const SESSION_EXPIRED = "Your GitHub session expired. Sign in again to retry this migration.";
 
 /**
- * Starting the same migration again is how the API retries one: it moves a
- * FAILED job back to QUEUED instead of creating a second job. The job is read
- * back through the API first, so the request can only retry a job the user can
- * already see, with that job's own repository, dependency, and version.
+ * A failed dependency job is retried by POST /migrations, which moves that
+ * FAILED row back to QUEUED. A cancelled job is restarted in place and keeps
+ * its earlier logs. The job is read back through the API first, so the request
+ * can only act on a job the user can already see.
  */
 export async function retryJob(jobId: string): Promise<RetryJobState> {
   const session = await getSession();

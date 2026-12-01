@@ -34,7 +34,7 @@ The migration worker claims a job in PostgreSQL, obtains a GitHub installation t
 It runs `prepare`, a validation baseline, `install`, and a baseline `test` before changing code.
 Dependency jobs then run `upgrade`; API-change jobs run it when the job records a required SDK release.
 The worker repeats `refactor`, `test`, and `validate` up to the configured attempt limit, then runs `publish` only after the checks pass.
-It records phase logs, cleans up the containers and volume, and marks the job `COMPLETED`, `FAILED`, or `QUEUED` for a transient retry.
+It records phase logs, cleans up the containers and volume, and records the job outcome. Status transitions, cancellation, and retries are in the root README under Job operations and Failure handling.
 
 ## Sandbox and dashboard
 

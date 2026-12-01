@@ -2,6 +2,7 @@ import { UnrecoverableError } from 'bullmq';
 import { JobStatus, LogStep } from '../common/constants';
 import { claimMigrationJob, ClaimAttemptError } from './claim-job';
 import { MigrationProcessor } from './migration.processor';
+import type { StepLog } from './sandbox/sandbox.types';
 
 jest.mock('./claim-job', () => ({
   ...jest.requireActual<object>('./claim-job'),
@@ -971,7 +972,7 @@ describe('MigrationProcessor', () => {
         status: JobStatus.QUEUED,
         runToken: null,
       });
-      prisma.migrationJob.findUniqueOrThrow.mockImplementation(async () => {
+      prisma.migrationJob.findUniqueOrThrow.mockImplementation(() => {
         controller.abort(new Error('Connection terminated unexpectedly'));
         return { status: JobStatus.QUEUED, runToken: null };
       });
@@ -1064,7 +1065,7 @@ describe('MigrationProcessor', () => {
         runToken: 'token-1',
       });
       let reads = 0;
-      prisma.migrationJob.findUniqueOrThrow.mockImplementation(async () => {
+      prisma.migrationJob.findUniqueOrThrow.mockImplementation(() => {
         reads += 1;
         if (reads === 1) return { status: JobStatus.QUEUED, runToken: 'token-1' };
         return { status: JobStatus.IN_PROGRESS, runToken: 'token-2' };
@@ -1085,14 +1086,16 @@ describe('MigrationProcessor', () => {
         status: JobStatus.IN_PROGRESS,
         runToken: 'token-1',
       });
-      sandbox.run.mockImplementation(async (_id, _params, onSteps) => {
-        prisma.migrationJob.findUniqueOrThrow.mockResolvedValue({
-          status: JobStatus.IN_PROGRESS,
-          runToken: 'token-2',
-        });
-        await onSteps([{ step: 'CLONE', output: 'cloned' }]);
-        return { ok: true, pullRequestUrl: 'https://github.com/acme/widgets/pull/1' };
-      });
+      sandbox.run.mockImplementation(
+        async (_id, _params, onSteps: (steps: StepLog[]) => Promise<void>) => {
+          prisma.migrationJob.findUniqueOrThrow.mockResolvedValue({
+            status: JobStatus.IN_PROGRESS,
+            runToken: 'token-2',
+          });
+          await onSteps([{ step: LogStep.CLONE, output: 'cloned' }]);
+          return { ok: true, pullRequestUrl: 'https://github.com/acme/widgets/pull/1' };
+        },
+      );
 
       await processor.process(attempt(0));
 
@@ -1108,14 +1111,16 @@ describe('MigrationProcessor', () => {
         status: JobStatus.IN_PROGRESS,
         runToken: 'token-1',
       });
-      sandbox.run.mockImplementation(async (_id, _params, onSteps) => {
-        prisma.migrationJob.findUniqueOrThrow.mockResolvedValue({
-          status: JobStatus.CANCELLED,
-          runToken: 'token-1',
-        });
-        await onSteps([{ step: 'CLONE', output: 'cloned' }]);
-        return { ok: true, pullRequestUrl: '' };
-      });
+      sandbox.run.mockImplementation(
+        async (_id, _params, onSteps: (steps: StepLog[]) => Promise<void>) => {
+          prisma.migrationJob.findUniqueOrThrow.mockResolvedValue({
+            status: JobStatus.CANCELLED,
+            runToken: 'token-1',
+          });
+          await onSteps([{ step: LogStep.CLONE, output: 'cloned' }]);
+          return { ok: true, pullRequestUrl: '' };
+        },
+      );
 
       await processor.process(attempt(0));
 
@@ -1173,7 +1178,7 @@ describe('MigrationProcessor', () => {
       successes: number,
     ) {
       let reads = 0;
-      prisma.migrationJob.findUniqueOrThrow.mockImplementation(async () => {
+      prisma.migrationJob.findUniqueOrThrow.mockImplementation(() => {
         reads += 1;
         if (reads <= successes) return { status: JobStatus.IN_PROGRESS, runToken: 'token-1' };
         throw new Error('row read failed');
@@ -1283,7 +1288,7 @@ describe('MigrationProcessor', () => {
         runToken: 'token-1',
       });
       failOwnershipReadAfter(prisma, 2);
-      sandbox.run.mockImplementation(async () => {
+      sandbox.run.mockImplementation(() => {
         controller.abort(new Error('lock session lost'));
         throw new UnrecoverableError('refactor produced no changes');
       });

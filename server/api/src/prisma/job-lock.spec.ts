@@ -52,9 +52,10 @@ it('still runs the callback after the lock is acquired when the session is alrea
   };
   jest.mocked(Client).mockImplementation(() => connection as never);
   await expect(
-    PrismaService.prototype.withJobLock('job', async (signal) => {
+    PrismaService.prototype.withJobLock('job', (signal) => {
       events.push('processing');
       expect(signal.aborted).toBe(true);
+      return Promise.resolve();
     }),
   ).rejects.toThrow('lock session lost');
   expect(events).toEqual(['lock', 'processing', 'release']);
