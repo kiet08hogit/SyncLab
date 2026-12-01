@@ -443,6 +443,8 @@ export class DockerSandboxService {
         return parsed;
       }
 
+      signal?.throwIfAborted();
+
       // The sandbox always emits a result line, so its absence means the
       // process died before it could - the raw log is the only diagnostic left.
       // It is logged under the step the dashboard tracks for this phase.
