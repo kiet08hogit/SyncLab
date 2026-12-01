@@ -16,6 +16,7 @@ A web dashboard in `web/` shows every migration job, its progress through the pi
 - [Low-level workflow](#low-level-workflow)
 - [Dashboard](#dashboard)
 - [Data model](#data-model)
+- [Job operations](#job-operations)
 - [Failure handling and retries](#failure-handling-and-retries)
 - [Repository layout](#repository-layout)
 - [Getting started](#getting-started)
@@ -484,7 +485,7 @@ Before the monitor has stored an OpenAI spec, and for every other job, the check
 
 Each container prints one final line, `##SYNCLAB_RESULT##{json}`, describing `{phase, ok, error, steps, data}`.
 The worker scans the logs from the end, so repository output that happens to contain the sentinel cannot shadow the real result.
-If no result line appears (for example, the container was killed), the raw log becomes the failure record.
+If the phase exits with no result line, the raw log becomes the failure record. A job-lock abort during the wait throws that abort reason instead, so the attempt stays `QUEUED` while attempts remain, is `FAILED` only on the final attempt, and keeps publication pending. A model or test result stays as the phase reported it, including when that result is not retryable.
 
 ## Dashboard
 
@@ -682,7 +683,7 @@ Only failures that could succeed on a later try are retried; everything else is 
 | Test suite already fails before the upgrade (a dependency job) or before the migration (an API-change job) | `FAILED` | no |
 | Tests or validation still failing after `LLM_MAX_ATTEMPTS` | `FAILED` | no |
 | Refactor produced no changes | `FAILED` | no |
-| Infrastructure errors (Docker, GitHub token, database) | `QUEUED` while retrying, then `FAILED` | yes |
+| Infrastructure errors (Docker, GitHub token, database) | while retrying, `QUEUED` after publication is reconciled, otherwise `PUBLISHING`; then `FAILED` | yes |
 | Already `COMPLETED` or `CANCELLED` when claimed | unchanged | no (logged as `SKIPPED`) |
 
 A final attempt marks the job `FAILED` only after it holds the job lock, and leaves publication pending set.

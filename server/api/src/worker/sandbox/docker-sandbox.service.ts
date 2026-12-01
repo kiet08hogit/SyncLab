@@ -443,6 +443,8 @@ export class DockerSandboxService {
         return parsed;
       }
 
+      // A lock-session abort removed the container. Throw that reason so the
+      // attempt can retry, instead of storing a permanent sandbox failure.
       signal?.throwIfAborted();
 
       // The sandbox always emits a result line, so its absence means the
