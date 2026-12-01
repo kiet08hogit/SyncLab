@@ -88,7 +88,7 @@ node -e 'import("./lib/mascot.ts").then(({ mascotSvg }) => require("fs").writeFi
 
 ## Operations
 
-`/operations` shows live BullMQ queue counts, mean Docker container creation latency, creation failures, and provider-reported LLM input and output tokens.
+`/operations` shows live BullMQ queue counts, mean Docker container creation latency, creation failures, and provider-reported LLM input and output tokens. Queue depth and each queue's Waiting count include waiting jobs that have no priority and unclaimed prioritized jobs. Delayed jobs remain a separate count.
 The API authorizes the signed-in user against `OPERATIONS_ADMIN_LOGINS`, configured on the API; monitor admin access alone does not grant access.
 Signed-out visitors see a sign-in prompt, and users without access see an access message.
 API and Redis failures show an unavailable state without substituting sample data.
@@ -98,7 +98,7 @@ Resource counters are shared in Redis across workers and gateways.
 They reset when that Redis data is cleared, so configure Redis persistence for continuity.
 Queue failures reflect retained BullMQ records rather than lifetime failure totals.
 Queue counts do not establish worker health.
-Token counts include Anthropic cached input and Gemini provider usage from refactor and classification replies, including replies rejected by later validation.
+Token counts include Anthropic cached input and Gemini provider usage from refactor and classification replies, including replies rejected by later validation. Gemini output includes thinking tokens when the provider total minus input is a safe integer at least as large as the candidate count; otherwise the candidate count is kept. Cached Gemini input is already inside the prompt count and is not added again.
 Terminated containers and provider errors without usage cannot report their consumption.
 Rebuild the sandbox image when deploying this instrumentation.
 
