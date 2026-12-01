@@ -1,22 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
 
 import { API_PORT } from "./ports";
 import { USER_TOKEN } from "./stub";
 import { expect, seedJob, signIn, sql, test } from "./fixtures";
 
-const EVIDENCE = "/Users/hokiet.nguyen/.no-mistakes/evidence/01M8QQEG5TR5DB2BZ7NWQ1V9MF";
 const API = `http://127.0.0.1:${API_PORT}`;
 const ID = "22222222-2222-4222-8222-000000000099";
-
-mkdirSync(EVIDENCE, { recursive: true });
-
-const notes: string[] = [];
-
-function note(line: string) {
-  notes.push(line);
-  writeFileSync(`${EVIDENCE}/ui-api-transcript.txt`, `${notes.join("\n")}\n`);
-}
 
 async function api(method: string, path: string, body?: unknown) {
   const response = await fetch(`${API}${path}`, {
@@ -25,12 +14,7 @@ async function api(method: string, path: string, body?: unknown) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();
-  note(`${method} ${path} -> ${response.status} ${text}`);
   return { status: response.status, text };
-}
-
-async function shot(page: import("@playwright/test").Page, name: string) {
-  await page.screenshot({ path: `${EVIDENCE}/${name}.png`, fullPage: true });
 }
 
 test("cancels a running migration and keeps it in the cancelled history", async ({ page }) => {
@@ -45,10 +29,8 @@ test("cancels a running migration and keeps it in the cancelled history", async 
   expect(sql(`SELECT count(*) FROM execution_logs WHERE job_id = '${ID}' AND step = 'CANCELLED'`)).toBe("1");
   expect(sql(`SELECT count(*) FROM execution_logs WHERE job_id = '${ID}' AND step = 'RESTARTED'`)).toBe("0");
   expect(sql(`SELECT count(*) FROM execution_logs WHERE job_id = '${ID}' AND step = 'STARTED'`)).toBe("1");
-  await shot(page, "cancel-running-job");
   await page.goto("/dashboard?status=CANCELLED");
   await expect(page.getByRole("table").getByRole("link", { name: /zod/ })).toBeVisible();
-  await shot(page, "cancelled-history-filter");
 });
 
 test("refuses cancellation once a job is publishing, finished, or still awaiting publication", async ({ page }) => {
@@ -58,7 +40,6 @@ test("refuses cancellation once a job is publishing, finished, or still awaiting
   await expect(page.getByText("Publishing", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Cancel migration" })).toHaveCount(0);
   await expect(page.getByText("cancellation is no longer available")).toBeVisible();
-  await shot(page, "publishing-no-cancel");
   const publishing = await api("POST", `/migrations/${ID}/cancel`);
   expect(publishing.status).toBe(409);
   expect(sql(`SELECT status, publication_pending FROM migration_jobs WHERE id = '${ID}'`)).toBe("PUBLISHING|t");
@@ -72,7 +53,6 @@ test("refuses cancellation once a job is publishing, finished, or still awaiting
   await expect(page.getByText("cancellation is no longer available")).toBeVisible();
   await expect(page.getByRole("button", { name: "Cancel migration" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Retry migration" })).toHaveCount(0);
-  await shot(page, "queued-backoff-closed-fence");
   const closed = await api("POST", `/migrations/${ID}/cancel`);
   expect(closed.status).toBe(409);
   expect(sql(`SELECT status, publication_pending FROM migration_jobs WHERE id = '${ID}'`)).toBe("QUEUED|t");
@@ -101,7 +81,6 @@ test("restart keeps earlier logs", async ({ page }) => {
   expect(sql(`SELECT status FROM migration_jobs WHERE id = '${ID}'`)).toBe("QUEUED");
   expect(sql(`SELECT count(*) FROM execution_logs WHERE job_id = '${ID}' AND step = 'RESTARTED'`)).toBe("1");
   expect(sql(`SELECT count(*) FROM execution_logs WHERE job_id = '${ID}' AND step = 'STARTED' AND output = 'earlier attempt kept'`)).toBe("1");
-  await shot(page, "restart-keeps-history");
 });
 
 test("paginates the dashboard without dropping search or repository", async ({ page }) => {
@@ -113,7 +92,6 @@ test("paginates the dashboard without dropping search or repository", async ({ p
   await expect(page).toHaveURL(/page=2/);
   await expect(page.getByRole("searchbox")).toHaveValue("zod");
   await expect(page.getByRole("table").getByRole("row")).toHaveCount(2);
-  await shot(page, "dashboard-page-2");
 });
 
 test("a failed queue add shows the queue error and leaves the cancelled history", async ({ page }) => {
@@ -132,7 +110,6 @@ test("a failed queue add shows the queue error and leaves the cancelled history"
     expect(sql(`SELECT status, error_message FROM migration_jobs WHERE id = '${ID}'`)).toBe("CANCELLED|Could not queue restart. Try again.");
     expect(sql(`SELECT count(*) FROM execution_logs WHERE job_id = '${ID}' AND step = 'RESTARTED'`)).toBe("0");
     expect(sql(`SELECT count(*) FROM execution_logs WHERE job_id = '${ID}' AND output = 'earlier attempt kept'`)).toBe("1");
-    await shot(page, "restart-queue-error");
   } finally {
     redisCli("CONFIG", "SET", "maxmemory", "0");
   }
