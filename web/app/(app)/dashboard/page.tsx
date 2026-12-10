@@ -56,14 +56,24 @@ async function Overview({ searchParams }: Pick<PageProps<"/dashboard">, "searchP
   const repository = first(params.repo) || undefined;
   const query = first(params.q)?.trim() || undefined;
 
-  const [jobs, counts, running] = await Promise.all([
-    getJobs({ status, repository, query }),
+  const rawPage = Number(first(params.page) ?? 1);
+  const page = Number.isSafeInteger(rawPage) && rawPage > 0 && rawPage <= 40_000 ? rawPage : 1;
+  const pageSize = 25;
+  const [rows, counts, inProgress, publishing] = await Promise.all([
+    getJobs({ status, repository, query, limit: pageSize + 1, offset: (page - 1) * pageSize }),
     getStatusCounts(),
     getJobs({ status: "IN_PROGRESS" }),
+    getJobs({ status: "PUBLISHING" }),
   ]);
+  const running = [...inProgress, ...publishing].sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
+  );
 
-  const hrefFor = (next: { status?: JobStatus; repo?: string; q?: string }) => {
+  const jobs = rows.slice(0, pageSize);
+  const hasNext = rows.length > pageSize;
+  const hrefFor = (next: { status?: JobStatus; repo?: string; q?: string; page?: number }) => {
     const search = new URLSearchParams();
+    if (next.page && next.page > 1) search.set("page", String(next.page));
     if (next.status) search.set("status", next.status);
     if (next.repo) search.set("repo", next.repo);
     if (next.q) search.set("q", next.q);
@@ -77,7 +87,7 @@ async function Overview({ searchParams }: Pick<PageProps<"/dashboard">, "searchP
     <>
       <SampleDataNotice returnTo="/dashboard" />
       {/* Queued jobs count too, so a job a worker picks up appears in Running now. */}
-      <LiveRefresh active={!filtered && counts.QUEUED + counts.IN_PROGRESS > 0} />
+      <LiveRefresh active={!filtered && counts.QUEUED + counts.IN_PROGRESS + counts.PUBLISHING > 0} />
       <StatusFilter
         counts={counts}
         active={status}
@@ -90,7 +100,7 @@ async function Overview({ searchParams }: Pick<PageProps<"/dashboard">, "searchP
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-wrap items-center gap-2">
             <h2 id="jobs-heading" className="label-mono text-muted-foreground">
-              {filtered ? `${jobs.length} matching ${jobs.length === 1 ? "job" : "jobs"}` : "All jobs"}
+              {filtered ? `Matching jobs` : "All jobs"}
             </h2>
             {repository && (
               <Link
@@ -155,6 +165,11 @@ async function Overview({ searchParams }: Pick<PageProps<"/dashboard">, "searchP
             </Button>
           </div>
         )}
+        {(page > 1 || hasNext) && <nav aria-label="Job pages" className="flex items-center justify-between gap-4">
+          {page > 1 ? <Button asChild variant="outline"><Link href={hrefFor({ status, repo: repository, q: query, page: page - 1 })}>Previous page</Link></Button> : <span />}
+          <span className="text-sm text-muted-foreground">Page {page}</span>
+          {hasNext ? <Button asChild variant="outline"><Link href={hrefFor({ status, repo: repository, q: query, page: page + 1 })}>Next page</Link></Button> : <span />}
+        </nav>}
       </section>
     </>
   );

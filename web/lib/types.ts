@@ -1,10 +1,12 @@
 // Mirrors the Prisma models and constants in server/api. BigInt columns arrive
 // as strings because JSON cannot carry them.
 
-export const JOB_STATUSES = ["QUEUED", "IN_PROGRESS", "COMPLETED", "FAILED"] as const;
+export const JOB_STATUSES = ["QUEUED", "IN_PROGRESS", "COMPLETED", "FAILED", "CANCELLED", "PUBLISHING"] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
 export type LogStep =
+  | "RESTARTED"
+  | "CANCELLED"
   | "STARTED"
   | "CLONE"
   | "CHANGELOG"
@@ -81,7 +83,9 @@ export interface MigrationJob {
   breakingChangeId: string | null;
   /** Set for an api_change job only. */
   breakingChange: MigrationChange | null;
+  attemptsStarted?: number;
   status: JobStatus;
+  publicationPending?: boolean;
   pullRequestUrl: string | null;
   errorMessage: string | null;
   createdAt: string;
@@ -95,6 +99,8 @@ export interface JobWithRepository extends MigrationJob {
 }
 
 export interface JobDetail extends JobWithRepository {
+  canCancel?: boolean;
+  canRestart?: boolean;
   executionLogs: ExecutionLog[];
 }
 
@@ -122,6 +128,7 @@ export interface RepositoryScan {
   updatedAt: string;
 }
 
+/** GET /repositories/:id/api-usage. Usages belong to usageScan, not latestScan. */
 export interface RepositoryApiUsage {
   fullName: string;
   latestScan: RepositoryScan | null;

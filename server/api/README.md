@@ -136,7 +136,7 @@ curl -X POST http://localhost:3000/migrations \
   --data '{"repoFullName":"owner/repo","dependencyName":"axios","targetVersion":"1.7.0"}'
 ```
 
-The gateway looks the repository up on GitHub (404 if it does not exist, the App cannot see it, or a user caller cannot reach it), then creates the job or returns the existing one for the same repository, dependency and version. Like the webhook, it only queues an existing job again if its status is `FAILED`. The response is `202` with the job `id`, its `status`, and whether it was `queued`.
+The gateway looks the repository up on GitHub (404 if it does not exist, the App cannot see it, or a user caller cannot reach it), then creates the job or returns the existing one for the same repository, dependency and version. Like the webhook, it only queues an existing job again if its status is `FAILED`. A cancelled job stays cancelled until [`POST /migrations/:id/restart`](#reading-jobs-and-repositories). The response is `202` with the job `id`, its `status`, and whether it was `queued`.
 
 ## Reading jobs and repositories
 
@@ -145,7 +145,9 @@ Every read is limited to the caller's repositories (see [Credentials](#credentia
 
 | Route | Returns |
 | --- | --- |
-| `GET /migrations` | Jobs, newest first, each with its repository and `steps` (the log steps reached so far). Filters: `status`, `repo` (`owner/name`), `q` (case-insensitive match on dependency, version, repository, or the breaking change's field, operation, or kind, including a kind typed with spaces instead of underscores), and `limit` (default 100, at most 500). |
+| `GET /migrations` | Jobs, newest first, each with its repository and `steps` (the log steps reached so far). Filters: `status`, `repo` (`owner/name`), `q` (case-insensitive match on dependency, version, repository, or the breaking change's field, operation, or kind, including a kind typed with spaces instead of underscores), `limit` (default 100, from 1 to 500), and `offset` (default 0, from 0 to 1,000,000). Ordered by creation time, then job id, descending. |
+| `POST /migrations/:id/cancel` | Cancels a queued or in-progress job that is not awaiting publication. `200` with the job `id` and `status`. See the root README under [Job operations](../../README.md#job-operations). |
+| `POST /migrations/:id/restart` | Queues a cancelled job again on the same row. `202` with the job `id`, `status`, and whether it was `queued`. See the root README under [Job operations](../../README.md#job-operations). |
 | `GET /migrations/counts` | The number of jobs per status, including statuses with none. |
 | `GET /migrations/:id` | One job with its repository and execution log, oldest entry first. `404` for an unknown or inaccessible job, `400` when the id is not a UUID. |
 | `GET /repositories` | For a user, every repository their installations reach, including ones with no jobs yet; for the service token, every repository SyncLab has recorded. Each has `jobCount`, `completed`, `failed`, `active` and `lastActivityAt`. |
@@ -235,3 +237,18 @@ The response shapes are documented in `infra/Architecture/05 - Self-Maintaining 
 | `npm run test:e2e` | end-to-end tests (no Postgres or Redis needed) |
 
 The sandbox agent has its own suite. Run `npm test` from `server/sandbox` to exercise the phases and their helpers against local git repositories and a stub npm registry.
+
+## Operations metrics
+
+`GET /operations` returns system-wide queue state, Docker container creation latency, and provider-reported LLM tokens as JSON.
+`GET /metrics` exposes the same data in Prometheus text format.
+Both routes require a bearer token and allow only the service credential (`MIGRATIONS_API_TOKEN`) or GitHub users listed in `OPERATIONS_ADMIN_LOGINS`.
+This list is independent of `MONITOR_ADMIN_LOGINS` and defaults to empty.
+
+Workers record resource counters in Redis, so split gateway and worker deployments share the same totals without a database migration.
+Telemetry reads and writes share a one-second deadline.
+A read that misses the deadline fails the request.
+A failed write cannot fail a migration.
+Counters reset if the Redis data is cleared; queue counts are current retained state, and token usage is unavailable for containers terminated before reporting results.
+Rebuild the sandbox image to deploy the token instrumentation.
+See [`web/README.md`](../../web/README.md#operations) for the dashboard and Prometheus scrape configuration.

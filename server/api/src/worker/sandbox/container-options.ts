@@ -197,6 +197,7 @@ export function buildContainerOptions(input: ContainerOptionsInput): ContainerCr
     Labels: {
       'com.synclab.sandbox': 'true',
       'com.synclab.phase': phase,
+      'com.synclab.run': volumeName,
     },
     HostConfig: {
       // A named volume, never a host bind: the container gets no view of the host filesystem.

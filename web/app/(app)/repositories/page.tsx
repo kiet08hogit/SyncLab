@@ -19,7 +19,7 @@ export default function RepositoriesPage() {
         <h1 className="font-serif text-3xl font-normal tracking-tight sm:text-4xl">Repositories</h1>
         <p className="max-w-2xl text-pretty text-muted-foreground">
           Every repository the SyncLab GitHub App can reach through your installations, with its API usage, impacts,
-          and migrations.
+          and migrations. Open a repository to inspect its API usage, scan status, and migration jobs.
         </p>
       </header>
 

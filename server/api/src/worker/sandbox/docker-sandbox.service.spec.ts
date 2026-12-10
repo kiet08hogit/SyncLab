@@ -1,3 +1,4 @@
+import type { MetricsService } from '../../operations/metrics.service';
 import { PassThrough } from 'node:stream';
 import Docker from 'dockerode';
 import { DockerSandboxService } from './docker-sandbox.service';
@@ -19,13 +20,15 @@ const BASELINE_RECORDED: ScriptedRun = {
   result: { ok: true, data: { baselineDigest: BASELINE_DIGEST } },
 };
 
-/** What one phase container prints and how it exits. `hang` never exits. */
+/** What one phase container prints and how it exits. `hang` never exits. `untilRemoved` exits when removed. */
 interface ScriptedRun {
   result?: Omit<PhaseResult, 'phase' | 'steps'> & { steps?: StepLog[] };
   output?: string;
   exitCode?: number;
   hang?: boolean;
   removeFails?: boolean;
+  untilRemoved?: boolean;
+  onWaiting?: () => void;
 }
 
 function resultLine(phase: SandboxPhase, run: NonNullable<ScriptedRun['result']>): string {
@@ -50,6 +53,7 @@ function setup(
   script: Partial<Record<SandboxPhase, ScriptedRun[]>>,
   sandbox = {},
   llm: Record<string, unknown> = GEMINI_LLM,
+  metrics?: MetricsService,
 ) {
   const created: Array<{ phase: SandboxPhase; env: string[]; binds: string[]; network: string }> =
     [];
@@ -86,6 +90,7 @@ function setup(
               ? BASELINE_RECORDED
               : PASSED);
         const stream = new PassThrough();
+        let resolveRemoval: (value: { StatusCode: number }) => void = () => undefined;
 
         const container = {
           attach: jest.fn().mockResolvedValue(stream),
@@ -99,15 +104,20 @@ function setup(
             }
             return Promise.resolve();
           }),
-          wait: jest.fn(() =>
-            run.hang
-              ? new Promise(() => undefined)
-              : Promise.resolve({ StatusCode: run.exitCode ?? 0 }),
-          ),
+          wait: jest.fn(() => {
+            if (run.hang) return new Promise(() => undefined);
+            if (!run.untilRemoved) return Promise.resolve({ StatusCode: run.exitCode ?? 0 });
+            return new Promise<{ StatusCode: number }>((resolve) => {
+              resolveRemoval = resolve;
+              run.onWaiting?.();
+            });
+          }),
           kill: jest.fn().mockResolvedValue(undefined),
-          remove: run.removeFails
-            ? jest.fn().mockRejectedValue(new Error('already gone'))
-            : jest.fn().mockResolvedValue(undefined),
+          remove: jest.fn(() => {
+            if (run.removeFails) return Promise.reject(new Error('already gone'));
+            if (run.untilRemoved) resolveRemoval({ StatusCode: run.exitCode ?? 137 });
+            return Promise.resolve();
+          }),
         };
         containers.push(container);
         return Promise.resolve(container);
@@ -129,7 +139,7 @@ function setup(
             ...sandbox,
           },
   };
-  const service = new DockerSandboxService(config as never);
+  const service = new DockerSandboxService(config as never, metrics);
   const onSteps = jest.fn().mockResolvedValue(undefined);
 
   return { service, docker, created, containers, volume, onSteps };
@@ -184,6 +194,105 @@ describe('DockerSandboxService', () => {
   });
 
   describe('run', () => {
+    it('never starts a phase if the lock is lost while its container is being created', async () => {
+      const { service, docker, volume, onSteps } = setup({});
+      const controller = new AbortController();
+      const container = {
+        remove: jest.fn().mockResolvedValue(undefined),
+        start: jest.fn(),
+        attach: jest.fn(),
+      };
+      docker.createContainer.mockImplementationOnce(() => {
+        controller.abort(new Error('lock session lost'));
+        return Promise.resolve(container as never);
+      });
+      await expect(
+        service.run('job-1', params(), onSteps, async () => {}, controller.signal),
+      ).rejects.toThrow('lock session lost');
+      expect(container.start).not.toHaveBeenCalled();
+      expect(container.remove).toHaveBeenCalledWith({ force: true });
+      expect(volume.remove).toHaveBeenCalledWith({ force: true });
+    });
+
+    it('throws the lock abort when the signal aborts during a phase wait', async () => {
+      const controller = new AbortController();
+      const { service, volume, onSteps } = setup({
+        prepare: [
+          {
+            untilRemoved: true,
+            output: 'still running',
+            onWaiting: () => controller.abort(new Error('lock session lost')),
+          },
+        ],
+      });
+
+      await expect(
+        service.run('job-1', params(), onSteps, async () => {}, controller.signal),
+      ).rejects.toThrow('lock session lost');
+      expect(onSteps).not.toHaveBeenCalled();
+      expect(volume.remove).toHaveBeenCalledWith({ force: true });
+    });
+
+    it('throws the lock abort during publish instead of failing that phase', async () => {
+      const controller = new AbortController();
+      const beforePublish = jest.fn().mockResolvedValue(undefined);
+      const { service, onSteps } = setup({
+        publish: [
+          {
+            untilRemoved: true,
+            onWaiting: () => controller.abort(new Error('lock session lost')),
+          },
+        ],
+      });
+
+      await expect(
+        service.run('job-1', params(), onSteps, beforePublish, controller.signal),
+      ).rejects.toThrow('lock session lost');
+      expect(beforePublish).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a reported model failure when the lock aborts after the result', async () => {
+      const controller = new AbortController();
+      const { service, onSteps } = setup({
+        refactor: [
+          {
+            untilRemoved: true,
+            result: { ok: false, error: 'model said no' },
+            onWaiting: () => controller.abort(new Error('lock session lost')),
+          },
+        ],
+      });
+
+      await expect(
+        service.run('job-1', params(), onSteps, async () => {}, controller.signal),
+      ).resolves.toEqual({
+        ok: false,
+        error: 'model said no',
+        retryable: false,
+      });
+    });
+
+    it('keeps a reported test failure when the lock aborts after the result', async () => {
+      const controller = new AbortController();
+      const { service, onSteps } = setup({
+        test: [
+          {
+            untilRemoved: true,
+            result: { ok: false, error: 'test suite failed with exit code 1' },
+            onWaiting: () => controller.abort(new Error('lock session lost')),
+          },
+        ],
+      });
+
+      await expect(
+        service.run('job-1', params(), onSteps, async () => {}, controller.signal),
+      ).resolves.toEqual({
+        ok: false,
+        error:
+          'the test suite already fails before the upgrade, so a migration cannot be verified: test suite failed with exit code 1',
+      });
+    });
+
     it('runs every phase on one job volume and returns the pull request url', async () => {
       const { service, docker, created, containers, volume, onSteps } = setup({
         prepare: [
@@ -924,5 +1033,54 @@ describe('DockerSandboxService.classify', () => {
     });
     expect(docker.createVolume).not.toHaveBeenCalled();
     expect(docker.createContainer).not.toHaveBeenCalled();
+  });
+});
+
+describe('sandbox telemetry', () => {
+  it('records creation and token usage even when a model phase fails', async () => {
+    const metrics = {
+      recordCreation: jest.fn().mockResolvedValue(undefined),
+      recordTokens: jest.fn().mockResolvedValue(undefined),
+    };
+    const { service, onSteps, containers } = setup(
+      {
+        refactor: [
+          {
+            result: { ok: false, error: 'refusal', data: { tokenUsage: { input: 10, output: 2 } } },
+          },
+        ],
+      },
+      {},
+      GEMINI_LLM,
+      metrics as unknown as MetricsService,
+    );
+    const result = await service.run('metrics-job', params(), onSteps);
+    expect(result.ok).toBe(false);
+    expect(metrics.recordTokens).toHaveBeenCalledWith({ input: 10, output: 2 });
+    expect(metrics.recordCreation).toHaveBeenCalledTimes(containers.length);
+    for (const call of metrics.recordCreation.mock.calls as [number, boolean][]) {
+      expect(call[0]).toBeGreaterThanOrEqual(0);
+      expect(call[1]).toBe(true);
+    }
+    expect(containers.every((c) => c.remove.mock.calls.length === 1)).toBe(true);
+  });
+
+  it('records a failed Docker creation attempt and still cleans up its volume', async () => {
+    const metrics = {
+      recordCreation: jest.fn().mockResolvedValue(undefined),
+      recordTokens: jest.fn().mockResolvedValue(undefined),
+    };
+    const { service, docker, volume } = setup(
+      {},
+      {},
+      GEMINI_LLM,
+      metrics as unknown as MetricsService,
+    );
+    docker.createContainer.mockRejectedValueOnce(new Error('Docker down'));
+    await expect(
+      service.scan('metrics-scan', { repoUrl: 'https://github.com/acme/web.git', token: 'token' }),
+    ).rejects.toThrow('Docker down');
+    expect(metrics.recordCreation).toHaveBeenCalledWith(expect.any(Number), false);
+    expect(volume.remove).toHaveBeenCalled();
   });
 });

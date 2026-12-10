@@ -55,7 +55,7 @@ describe('MigrationQueriesService', () => {
             { repository: { fullName: { contains: 'zod', mode: 'insensitive' } } },
           ],
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 100,
       }),
     );
@@ -173,6 +173,8 @@ describe('MigrationQueriesService', () => {
     ]);
 
     await expect(queries.countByStatus(USER)).resolves.toEqual({
+      CANCELLED: 0,
+      PUBLISHING: 0,
       QUEUED: 0,
       IN_PROGRESS: 0,
       COMPLETED: 5,

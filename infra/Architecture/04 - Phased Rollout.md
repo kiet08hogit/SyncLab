@@ -41,9 +41,9 @@ Phases 1 to 4 migrate code when a dependency ships a breaking release.
 Phases 5 to 10 migrate code when an external API ships a breaking change, starting with Anthropic and OpenAI.
 The design is in [[05 - Self-Maintaining API]], and the workflow is sketched in [[Self-Maintaining API Workflow.excalidraw]].
 Phases 5 to 9 are implemented.
+Phase 4 Prometheus metrics for queue depth, sandbox creation latency, and LLM token usage are built.
 Phase 10's repository API pages and its detection, impact, and detection-to-pull-request metrics are implemented.
 Opening a migration pull request on SyncLab itself, which is that phase's completion check, is still outstanding.
-The Phase 4 operational metrics remain to be built.
 
 ### Phase 5: API Usage Registry & Repository Scanning
 - **Goal:** Know which connected repositories call the Anthropic or OpenAI API, from which files, and with which parameters and models.
@@ -95,7 +95,7 @@ The Phase 4 operational metrics remain to be built.
   1. Keep the baseline run and the repository's own test suite as the first gate.
   2. Re-scan the migrated tree: the impacted usage must be gone, and nothing retired or removed may be newly used.
   3. Check literal OpenAI request objects against the request schema of the new spec.
-  4. Typecheck TypeScript repositories as the root README's validate phase describes.
+  4. Run the typecheck as the root README's validate phase describes.
   5. Feed a failed check back into the retry loop with its reason.
   6. Keep live provider calls out of validation, since they would run repository code with a network and a key.
 - **Done when:** a benchmark case whose tests pass but which still sends a retired model ID is rejected and retried.

@@ -58,7 +58,7 @@ function setup(impacts: ReturnType<typeof impact>[], existing: Array<[string, st
           return Promise.resolve(created);
         },
       ),
-      update: jest.fn().mockResolvedValue(undefined),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
   };
   const queue = { add: jest.fn().mockResolvedValue(undefined) };
@@ -254,8 +254,8 @@ describe('ApiMigrationsService', () => {
 
     await service.queueConfirmedImpacts();
 
-    expect(prisma.migrationJob.update).toHaveBeenCalledWith({
-      where: { id: 'job-1' },
+    expect(prisma.migrationJob.updateMany).toHaveBeenCalledWith({
+      where: { status: JobStatus.QUEUED, restartToken: null, id: 'job-1' },
       data: { status: JobStatus.FAILED, errorMessage: 'Could not queue job: Error: redis down' },
     });
     expect(queue.add).toHaveBeenCalledTimes(2);

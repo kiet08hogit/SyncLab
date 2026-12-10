@@ -38,6 +38,8 @@ export const MIGRATION_JOB_OPTIONS = {
 export const JobStatus = {
   QUEUED: 'QUEUED',
   IN_PROGRESS: 'IN_PROGRESS',
+  PUBLISHING: 'PUBLISHING',
+  CANCELLED: 'CANCELLED',
   COMPLETED: 'COMPLETED',
   FAILED: 'FAILED',
 } as const;
@@ -67,6 +69,8 @@ export const LogStep = {
 export type LogStep = (typeof LogStep)[keyof typeof LogStep];
 
 export interface MigrationJobData {
+  /** Fences deliveries and failure writes from earlier manual restarts. */
+  restartToken?: string;
   jobId: string;
   repoUrl: string;
 }

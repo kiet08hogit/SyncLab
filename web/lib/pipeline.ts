@@ -57,7 +57,7 @@ export function pipelineStages(
       state = "done";
     } else if (index === current && status === "FAILED") {
       state = "failed";
-    } else if (index === current && status === "IN_PROGRESS") {
+    } else if (index === current && (status === "IN_PROGRESS" || status === "PUBLISHING")) {
       state = "running";
     }
     return { stage, label: LABELS[stage], shortLabel: SHORT_LABELS[stage] ?? LABELS[stage], state };
@@ -65,10 +65,11 @@ export function pipelineStages(
 }
 
 export function describePipeline(stages: StageView[], status: JobStatus): string {
+  if (status === "CANCELLED") return "Migration cancelled";
   if (status === "QUEUED") return "Waiting for a worker";
   if (status === "COMPLETED") return "All stages passed";
   const current = stages.find((stage) => stage.state === "running" || stage.state === "failed");
-  if (!current) return status === "FAILED" ? "Failed before the sandbox started" : "Starting";
+  if (!current) return status === "FAILED" ? "Failed before the sandbox started" : status === "PUBLISHING" ? "Reconciling publication" : "Starting";
   const position = stages.indexOf(current) + 1;
   const verb = current.state === "failed" ? "Failed at" : "Running";
   return `${verb} ${current.label.toLowerCase()} (stage ${position} of ${stages.length})`;
