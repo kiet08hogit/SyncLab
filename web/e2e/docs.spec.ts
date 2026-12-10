@@ -18,7 +18,7 @@ test("documents how a migration runs, and the contents follow the section in vie
   await expect(page).toHaveURL("/docs#the-pipeline");
   const pipeline = page.getByRole("region", { name: "The pipeline" });
   await expect(pipeline).toBeInViewport();
-  await expect(pipeline.getByRole("row")).toHaveCount(9);
+  await expect(pipeline.getByRole("row")).toHaveCount(10);
   await expect(contents.getByRole("link", { name: "The pipeline" })).toHaveAttribute("aria-current", "true");
 
   const sealed = page.getByRole("region", { name: "Sealed containers" });

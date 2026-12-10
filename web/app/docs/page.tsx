@@ -43,8 +43,9 @@ export default function DocsPage() {
           </li>
         </ul>
         <p>
-          The repository&apos;s own code never runs on the server that orchestrates the work. The only container that
-          executes it has no network and no credentials.
+          The repository&apos;s own code never runs on the server that orchestrates the work. Install and upgrade run it
+          in a container that has network access and no credentials. The test suite runs with neither network nor
+          credentials.
         </p>
       </Section>
 
@@ -96,7 +97,10 @@ export default function DocsPage() {
       </Section>
 
       <Section slug="the-pipeline" title="The pipeline">
-        <p>Every dependency migration runs these phases, in this order, each in a fresh container.</p>
+        <p>
+          Every dependency migration runs these phases, in this order, each in a fresh container. A baseline{" "}
+          <code>validate</code> runs after <code>prepare</code> and before <code>install</code>.
+        </p>
         <div className={styles.tableWrap}>
           <table>
             <thead>
@@ -114,9 +118,15 @@ export default function DocsPage() {
               </tr>
               <tr>
                 <td>
+                  <code>validate</code>
+                </td>
+                <td>Records a baseline of the cloned tree, before install runs any repository code.</td>
+              </tr>
+              <tr>
+                <td>
                   <code>install</code>
                 </td>
-                <td>Installs the dependencies, so the baseline runs against a real checkout.</td>
+                <td>Installs the dependencies, so the baseline test runs against a real checkout.</td>
               </tr>
               <tr>
                 <td>
@@ -128,7 +138,11 @@ export default function DocsPage() {
                 <td>
                   <code>upgrade</code>
                 </td>
-                <td>Installs the exact target version, not whatever the newest version in a range would be.</td>
+                <td>
+                  Installs the exact target version, not whatever the newest version in a range would be. npm, pnpm, and
+                  yarn save an existing range as <code>^&lt;version&gt;</code>. Yarn installs the exact target first,
+                  then records that range against the target in the lockfile.
+                </td>
               </tr>
               <tr>
                 <td>
@@ -158,8 +172,9 @@ export default function DocsPage() {
           </table>
         </div>
         <p>
-          An API-change job skips <code>upgrade</code>. It stores no dependency name or version, and it points at the
-          breaking change instead.
+          An API-change job points at the breaking change. It runs <code>upgrade</code> when it names an SDK that a
+          package declares, and that release is a minimum. Without that SDK, it stores no dependency name or version and
+          skips <code>upgrade</code>.
         </p>
         <p>
           Two hosted model providers are wired in: Gemini, the default, and Claude. Set <code>LLM_PROVIDER</code> to{" "}
@@ -240,12 +255,20 @@ export default function DocsPage() {
                 <td>Yes</td>
                 <td>No</td>
               </tr>
+              <tr>
+                <td>
+                  <code>clone</code>
+                </td>
+                <td>Yes</td>
+                <td>Yes</td>
+                <td>No</td>
+              </tr>
             </tbody>
           </table>
         </div>
         <p>
-          Only <code>prepare</code> and <code>publish</code> ever hold the GitHub token, and both run SyncLab&apos;s own
-          code. Install scripts and the test suite never run beside it.
+          <code>prepare</code>, <code>clone</code>, and <code>publish</code> hold the GitHub token, and each runs
+          SyncLab&apos;s own code. Install scripts and the test suite never run beside it.
         </p>
       </Section>
 
@@ -388,7 +411,8 @@ export default function DocsPage() {
         </pre>
         <p>
           Reads are scoped the same way: <code>GET /migrations</code>, <code>GET /migrations/counts</code>,{" "}
-          <code>GET /migrations/:id</code>, and <code>GET /repositories</code>.
+          <code>GET /migrations/:id</code>, and <code>GET /repositories</code>. <code>GET /migrations</code> accepts{" "}
+          <code>limit</code> from 1 to 500 and <code>offset</code> up to 1,000,000.
         </p>
       </Section>
 
@@ -439,13 +463,6 @@ npm run start:worker`}</code>
             registries cannot be fetched.
           </li>
           <li>A repository whose suite already fails is not migrated. There is no way yet to accept known failures.</li>
-          <li>
-            With yarn, an upgraded dependency declared as a range is saved as an exact pin, because yarn cannot install an
-            exact version and record a range in one step.
-          </li>
-          <li>
-            <code>GET /migrations</code> returns the first 500 jobs.
-          </li>
         </ul>
       </Section>
     </article>
