@@ -1,12 +1,15 @@
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 
-import { Tick } from "@/components/landing/frame";
 import { SectionLink } from "@/components/landing/section-link";
 
 const REPOSITORY = "https://github.com/kiet08hogit/SyncLab";
 
-const COLUMNS = [
+type FooterLink =
+  | { label: string; href: string; external?: boolean }
+  | { label: string; section: string };
+
+const COLUMNS: { title: string; links: FooterLink[] }[] = [
   {
     title: "Product",
     links: [
@@ -19,6 +22,7 @@ const COLUMNS = [
     title: "Learn",
     links: [
       { label: "How it works", section: "how" },
+      { label: "Docs", href: "/docs" },
     ],
   },
   {
@@ -33,29 +37,24 @@ const COLUMNS = [
 /** The closing panel: one line, a framed action, and the site's links. */
 export function SiteFooter({ action }: { action: { label: string; href: string } }) {
   return (
-    <footer className="border-t border-white/10">
-      <div className="grid gap-16 px-5 pt-20 pb-16 sm:px-10 min-[900px]:grid-cols-[minmax(0,1fr)_auto]">
-        <div className="flex flex-col items-start gap-8">
-          <p className="max-w-2xl font-serif text-5xl leading-[1.05] tracking-tight text-balance sm:text-6xl">
-            Breaking changes, fixed in a pull request.
+    <footer className="border-t border-[#272a30]">
+      <div className="grid gap-14 px-5 pt-16 pb-14 sm:px-8 min-[900px]:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="flex flex-col items-start gap-7">
+          <p className="max-w-xl font-[family-name:var(--font-satoshi)] text-4xl leading-[1.08] font-bold tracking-[-0.03em] text-balance text-white sm:text-5xl">
+            Let the next breaking change arrive as a pull request.
           </p>
-          {/* Framed like the page: a hairline box with a crosshair at each corner. */}
           <a
             href={action.href}
-            className="label-mono relative inline-flex items-center gap-2 border border-white/25 px-6 py-3.5 text-white transition-colors hover:bg-white/5"
+            className="inline-flex h-11 items-center gap-2 rounded-[6px] bg-[#365eff] px-5 font-medium text-white transition-colors hover:bg-[#4a6dff]"
           >
-            <Tick className="-top-[5px] -left-[5px]" />
-            <Tick className="-top-[5px] -right-[5px]" />
-            <Tick className="-bottom-[5px] -left-[5px]" />
-            <Tick className="-right-[5px] -bottom-[5px]" />
             {action.label}
-            <ArrowUpRight aria-hidden className="size-3.5" />
+            <ArrowUpRight aria-hidden className="size-4" />
           </a>
         </div>
-        <nav aria-label="Footer" className="grid grid-cols-2 gap-x-12 gap-y-10 sm:grid-cols-3">
+        <nav aria-label="Footer" className="grid grid-cols-2 gap-x-12 gap-y-10 text-sm sm:grid-cols-3">
           {COLUMNS.map((column) => (
             <div key={column.title} className="flex flex-col gap-4">
-              <h2 className="text-white/45">{column.title}</h2>
+              <h2 className="text-[#878c99]">{column.title}</h2>
               <ul className="flex flex-col gap-3">
                 {column.links.map((link) => (
                   <li key={link.label}>
@@ -79,7 +78,7 @@ export function SiteFooter({ action }: { action: { label: string; href: string }
           ))}
         </nav>
       </div>
-      <p className="label-mono px-5 pb-8 text-white/35 sm:px-10">All rights reserved by SyncLab</p>
+      <p className="border-t border-[#272a30] px-5 py-6 text-xs text-[#878c99] sm:px-8">All rights reserved by SyncLab</p>
     </footer>
   );
 }
