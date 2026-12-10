@@ -53,7 +53,7 @@ export default function DocsPage() {
         <ol>
           <li>A trigger arrives: a signed webhook, a breaking change in a watched API, or a request to the API.</li>
           <li>The gateway records the job and puts it on the queue.</li>
-          <li>The worker clones the repository and checks that its tests already pass.</li>
+          <li>The worker runs prepare, a validation baseline, install, and only then the baseline test.</li>
           <li>It applies the change: a dependency upgrade, or a rewrite for the API change.</li>
           <li>A model rewrites the code that the change breaks, then the suite runs again.</li>
           <li>When the tests and the validation pass, it pushes a branch and opens a pull request.</li>
@@ -148,7 +148,7 @@ export default function DocsPage() {
                 <td>
                   <code>refactor</code>
                 </td>
-                <td>Asks the model to rewrite the code the upgrade breaks. This is the only phase that calls a model.</td>
+                <td>Asks the model to rewrite the code the upgrade breaks. The classify phase calls a model too.</td>
               </tr>
               <tr>
                 <td>
@@ -274,9 +274,9 @@ export default function DocsPage() {
 
       <Section slug="failures-and-retries" title="Failures and retries">
         <p>
-          The queue retries a job 3 times, with exponential backoff starting at 2 minutes, and only when a later attempt
-          could succeed. Anything else fails immediately, so a doomed migration does not spend the model quota three
-          times.
+          BullMQ is configured with 3 attempts and exponential backoff starting at 2 minutes, so a transient failure runs
+          once and is retried twice. Only a failure that could succeed on a later try is retried. Anything else fails
+          immediately, so a doomed migration does not spend the model quota three times.
         </p>
         <div className={styles.tableWrap}>
           <table>
@@ -390,9 +390,11 @@ export default function DocsPage() {
           </table>
         </div>
         <p>
-          Signed in, every page reads the API with the user&apos;s own GitHub token, and the API limits each answer to
-          that user&apos;s repositories. Signed out, the pages show sample data shaped like the API&apos;s answers, with a
-          prompt to sign in.
+          Signed in, the migration and repository pages read the API with the user&apos;s own GitHub token, and the API
+          limits those answers to that user&apos;s repositories. Signed out, the migration and API-change pages show
+          sample data shaped like the API&apos;s answers, with a prompt to sign in. The operations page requires sign-in
+          and authorization through the API&apos;s <code>OPERATIONS_ADMIN_LOGINS</code>. Settings and the new-migration
+          page show a sign-in prompt. None of those three substitutes sample data.
         </p>
       </Section>
 
