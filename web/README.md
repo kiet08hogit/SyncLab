@@ -25,7 +25,8 @@ Tests sign in through the real OAuth redirect, seed jobs straight into the datab
 
 | Route | Shows |
 | --- | --- |
-| `/` | The landing page: a dark office walk-in hero titled "Code breaks. You keep shipping.", illustrated steps for Detect, Locate, Refactor, Verify, and Review, connected capability drawings, and a closing engineer crossfade. The header carries the mascot and sign-in. Routing for `/` is in the [Dashboard](../README.md#dashboard) table |
+| `/` | The landing page: a dark terminal hero titled "Breaking changes, fixed in a pull request.", a Coming soon placeholder for `npx -y @synclab/mcp` (no MCP server or package exists yet), then illustrative sections for a CI failure, the jobs board, sealed phases, per-repository rules, and an API provider strip. The header carries the mascot, Docs, a GitHub icon, and sign-in. Routing for `/` is in the [Dashboard](../README.md#dashboard) table |
+| `/docs` | One page on triggers, the pipeline, sealed containers, retries, the dashboard, the migrations API, a local run, and limitations. Those facts are owned by the root [README](../README.md) |
 | `/dashboard` | Job counts per status, the jobs a worker is running now (in progress or publishing), and a searchable, filterable job table of 25 jobs per page; refreshes every 5 seconds while any job is queued, in progress, or publishing and no filter is set |
 | `/jobs/[id]` | One job's pipeline track, failure reason, branch name, how long the latest run took, and execution log with exit codes; refreshes every 5 seconds while the job is queued, in progress, or publishing. A dependency job's track is clone, changelog, install, baseline, upgrade, refactor, test, and pull request. An API-change job is titled by the changed field, then the operation, then the kind with underscores shown as spaces. Its track omits changelog and upgrade unless the job names both the SDK package and the version the change requires. It also shows the replacement when the change has one, the deadline, and the branch the worker pushes. A signed-in writer sees **Cancel migration** on a queued or running job that is not awaiting publication, **Retry migration** on a failed dependency job, and **Restart migration** on a cancelled job. The rules are in the root README under [Job operations](../README.md#job-operations). Output longer than 24 lines folds to its last 12, except on a failed step, and each step's output has a copy button |
 | `/repositories` | Installed repositories with job totals and last activity. The repository name opens `/repositories/[id]` |
@@ -75,10 +76,10 @@ The pipeline track in `lib/pipeline.ts` reads a job's `execution_logs` the way t
 
 ## Design
 
-- Light and dark themes follow the system setting and can be switched from the sidebar.
-  Tokens live in `app/globals.css`.
+- Dark is the default. Light and the system setting can still be switched from the sidebar.
+  Tokens live in `app/globals.css`. The dark palette is the one the landing page uses.
 - The landing page (`app/page.tsx`, `components/landing/`) does not follow the sidebar theme.
-  Its hero is the supplied office walk-in video on a dark field, and the illustrated sections sit on light paper.
+  It stays on that dark palette. Its hero is the terminal recording at `public/videos/hero-terminal.mp4`.
 - The mascot (`lib/mascot.ts`) is the single source for the sidebar logo, the landing header, and `app/icon.svg`.
   After changing it, regenerate the favicon:
 
