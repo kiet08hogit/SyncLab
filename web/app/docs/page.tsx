@@ -28,7 +28,11 @@ export default function DocsPage() {
       </header>
 
       <Section slug="introduction" title="Introduction">
-        <p>A migration runs in three parts, and none of them run on the same machine.</p>
+        <p>
+          The gateway and workers are the same NestJS application. <code>APP_ROLE=all</code>, the default, runs both in
+          one process, and the getting-started steps run that process and the dashboard on one machine. Separate worker
+          processes are optional.
+        </p>
         <ul>
           <li>
             The <strong>gateway</strong> receives a trigger, records a migration job in PostgreSQL, and enqueues it on a
@@ -54,13 +58,21 @@ export default function DocsPage() {
           <li>A trigger arrives: a signed webhook, a breaking change in a watched API, or a request to the API.</li>
           <li>The gateway records the job and puts it on the queue.</li>
           <li>The worker runs prepare, a validation baseline, install, and only then the baseline test.</li>
-          <li>It applies the change: a dependency upgrade, or a rewrite for the API change.</li>
-          <li>A model rewrites the code that the change breaks, then the suite runs again.</li>
+          <li>
+            A dependency job runs <code>upgrade</code> before the refactor, test, and validate loop. An API-change job
+            runs <code>upgrade</code> only when a required SDK release is recorded. The rewrite is that loop, not a
+            substitute for upgrade.
+          </li>
+          <li>
+            Refactor sends the model each file that imports the dependency, before the post-upgrade suite has shown a
+            failure.
+          </li>
           <li>When the tests and the validation pass, it pushes a branch and opens a pull request.</li>
         </ol>
         <p>
           If the tests or the validation still fail, the worker asks the model to try again, up to the configured number
-          of attempts. A repository whose tests already fail before the migration is not touched at all.
+          of attempts. A repository whose tests already fail is cloned, installed, and run through the baseline suite,
+          then the job fails without migrating.
         </p>
       </Section>
 
@@ -148,7 +160,10 @@ export default function DocsPage() {
                 <td>
                   <code>refactor</code>
                 </td>
-                <td>Asks the model to rewrite the code the upgrade breaks. The classify phase calls a model too.</td>
+                <td>
+                  Sends the model each file that imports the dependency, before the post-upgrade suite has shown a
+                  failure. The classify phase calls a model too.
+                </td>
               </tr>
               <tr>
                 <td>
@@ -425,7 +440,8 @@ export default function DocsPage() {
         </p>
         <pre>
           <code>{`# Datastores
-cd server && docker compose up -d
+cd server
+docker compose up -d
 
 # API: configuration, database, sandbox image
 cd api
@@ -433,10 +449,9 @@ cp .env.example .env
 npm install
 npx prisma migrate deploy
 npm run sandbox:build
-npm run start:dev
 
-# Dashboard, on port 3001
-cd ../../web && npm install && npm run dev`}</code>
+# Gateway and worker in one process
+npm run start:dev`}</code>
         </pre>
         <p>
           The <code>.env</code> needs <code>GITHUB_WEBHOOK_SECRET</code>, the GitHub credentials,{" "}
@@ -448,9 +463,16 @@ cd ../../web && npm install && npm run dev`}</code>
           use 2 GB.
         </p>
         <pre>
-          <code>{`npm run start:gateway
+          <code>{`cd server/api
+npm run start:gateway
 npm run start:worker
 npm run start:worker`}</code>
+        </pre>
+        <p>Run the dashboard alongside the API. The dashboard uses port 3001, since the API takes 3000.</p>
+        <pre>
+          <code>{`cd web
+npm install
+npm run dev`}</code>
         </pre>
       </Section>
 

@@ -114,12 +114,13 @@ export function RepoRules() {
   }
 
   function toggle(name: string) {
-    const on = enabled[tab].includes(name);
-    setSettings((current) => ({
-      ...current,
-      [front]: { ...current[front], [tab]: on ? current[front][tab].filter((item) => item !== name) : [...current[front][tab], name] },
-    }));
-    setFresh(on ? null : name);
+    const enable = !enabled[tab].includes(name);
+    setSettings((current) => {
+      const list = current[front][tab];
+      const next = enable ? (list.includes(name) ? list : [...list, name]) : list.filter((item) => item !== name);
+      return next === list ? current : { ...current, [front]: { ...current[front], [tab]: next } };
+    });
+    setFresh(enable ? name : null);
   }
 
   return (
