@@ -18,7 +18,7 @@ export function SectionLink({ section, ...props }: { section: string } & Omit<Co
         if (!target || event.metaKey || event.ctrlKey || event.shiftKey) return;
         event.preventDefault();
         const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        scrollLandingTo(window.scrollY + target.getBoundingClientRect().top - 80, smooth);
+        scrollLandingTo(window.scrollY + target.getBoundingClientRect().top - 64, smooth);
       }}
     />
   );

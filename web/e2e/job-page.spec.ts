@@ -34,14 +34,14 @@ const logRow = (page: import("@playwright/test").Page, step: string) =>
 test("retries a failed job, which goes back to the queue as the same job", async ({ page }) => {
   seedFailed();
   await signIn(page, `/jobs/${FAILED}`);
-  await expect(page.getByText("Migration failed")).toBeVisible();
+  await expect(page.getByRole("main").getByText("Migration failed")).toBeVisible();
   await expect(page.getByRole("list", { name: "Failed at test (stage 7 of 8)" })).toBeVisible();
 
   await page.getByRole("button", { name: "Retry migration" }).click();
 
   await expect(page.getByRole("list", { name: "Waiting for a worker" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry migration" })).toHaveCount(0);
-  await expect(page.getByText("Migration failed")).toHaveCount(0);
+  await expect(page.getByRole("main").getByText("Migration failed")).toHaveCount(0);
   expect(sql(`SELECT status, error_message IS NULL FROM migration_jobs WHERE id = '${FAILED}'`)).toBe("QUEUED|t");
   expect(sql("SELECT count(*) FROM migration_jobs")).toBe("1");
 });
@@ -98,6 +98,6 @@ test("shows a sample job to a signed-out visitor, without a retry button", async
   await page.goto("/dashboard");
   await page.getByRole("navigation", { name: "Filter by status" }).getByRole("link", { name: /Failed/ }).click();
   await page.getByRole("table").getByRole("link").first().click();
-  await expect(page.getByText("Migration failed")).toBeVisible();
+  await expect(page.getByRole("main").getByText("Migration failed")).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry migration" })).toHaveCount(0);
 });

@@ -505,6 +505,7 @@ If the phase exits with no result line, the raw log becomes the failure record. 
 | Route | Shows |
 | --- | --- |
 | `/` | The landing page, including for a signed-in visitor. Old dashboard filter links (`/?status`, `/?repo`, `/?q`) redirect to `/dashboard` |
+| `/docs` | How a migration runs: triggers, the pipeline, sealed containers, retries, the dashboard, and a local run |
 | `/dashboard` | Job counts per status that double as filters, the jobs running now, and a searchable job table |
 | `/jobs/[id]` | One job's pipeline track, failure reason, and execution log. The stages, how an API-change job is titled, and which jobs can be retried are in [`web/README.md`](web/README.md#pages) |
 | `/repositories` | Every repository the signed-in user's installations reach, with job totals and last activity |

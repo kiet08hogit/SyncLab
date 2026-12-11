@@ -12,6 +12,13 @@ const geist = localFont({
   weight: "100 900",
 });
 
+// Fontshare, ITF Free Font License. The landing page's display face.
+const satoshi = localFont({
+  src: "../fonts/satoshi-variable.woff2",
+  variable: "--font-satoshi",
+  weight: "300 900",
+});
+
 const lora = localFont({
   src: [
     { path: "../fonts/lora-latin-400.woff2", weight: "400", style: "normal" },
@@ -40,10 +47,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${geist.variable} ${lora.variable} ${jetbrains.variable} h-full antialiased`}
+      className={`${geist.variable} ${satoshi.variable} ${lora.variable} ${jetbrains.variable} h-full antialiased`}
     >
       <body className="min-h-dvh">
-        <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
+        <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange>
           <a
             href="#main"
             className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[200] focus:bg-primary focus:px-3 focus:py-2 focus:text-primary-foreground"

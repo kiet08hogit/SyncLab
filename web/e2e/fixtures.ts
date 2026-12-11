@@ -87,9 +87,24 @@ const PIXEL = Buffer.from(
   "base64",
 );
 
+/**
+ * React keeps a streamed Suspense segment in a hidden `S:` node until it reveals it.
+ * For a short window that node and the visible page both contain the same text, and
+ * `getByText` matches both. Count only the visible copy, the same rule `getByRole` already uses.
+ */
+function visibleText(page: Page) {
+  const getByText = page.getByText.bind(page);
+  page.getByText = ((text, options) => getByText(text, options).filter({ visible: true })) as Page["getByText"];
+}
+
 export const test = base.extend<{ cleanSlate: void }>({
+  context: async ({ context }, run) => {
+    context.on("page", visibleText);
+    for (const page of context.pages()) visibleText(page);
+    await run(context);
+  },
   cleanSlate: [
-    async ({ page }, use) => {
+    async ({ page }, run) => {
       sql(
         "TRUNCATE execution_logs, migration_jobs, api_usages, api_impacts, repository_scans, repositories, breaking_changes, api_source_snapshots",
       );
@@ -102,7 +117,7 @@ export const test = base.extend<{ cleanSlate: void }>({
         }
         return route.continue();
       });
-      await use();
+      await run();
     },
     { auto: true },
   ],
