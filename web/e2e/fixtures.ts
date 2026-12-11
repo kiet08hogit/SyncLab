@@ -98,13 +98,13 @@ function visibleText(page: Page) {
 }
 
 export const test = base.extend<{ cleanSlate: void }>({
-  context: async ({ context }, use) => {
+  context: async ({ context }, run) => {
     context.on("page", visibleText);
     for (const page of context.pages()) visibleText(page);
-    await use(context);
+    await run(context);
   },
   cleanSlate: [
-    async ({ page }, use) => {
+    async ({ page }, run) => {
       sql(
         "TRUNCATE execution_logs, migration_jobs, api_usages, api_impacts, repository_scans, repositories, breaking_changes, api_source_snapshots",
       );
@@ -117,7 +117,7 @@ export const test = base.extend<{ cleanSlate: void }>({
         }
         return route.continue();
       });
-      await use();
+      await run();
     },
     { auto: true },
   ],
