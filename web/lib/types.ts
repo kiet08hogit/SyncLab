@@ -118,6 +118,51 @@ export interface RepositorySummary {
   lastActivityAt: string | null;
 }
 
+export interface RepositoryScan {
+  id: string;
+  trigger: string;
+  status: JobStatus;
+  commitSha: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** GET /repositories/:id/api-usage. Usages belong to usageScan, not latestScan. */
+export interface RepositoryApiUsage {
+  fullName: string;
+  latestScan: RepositoryScan | null;
+  usageScan: RepositoryScan | null;
+  usages: Array<{
+    provider: ApiProvider;
+    file: string;
+    line: number;
+    style: "sdk" | "http";
+    method: string | null;
+    operation: string | null;
+    params: string[];
+    modelIds: string[];
+    dynamic: boolean;
+  }>;
+}
+
+export interface RepositoryApiImpact {
+  fullName: string;
+  impacts: Array<{
+    changeId: string;
+    provider: ApiProvider;
+    kind: ApiChangeKind;
+    operation: string | null;
+    field: string | null;
+    replacement: string | null;
+    effectiveAt: string | null;
+    detectedAt: string;
+    confidence: "confirmed" | "possible";
+    files: string[];
+    migration: { id: string; status: JobStatus; pullRequestUrl: string | null } | null;
+  }>;
+}
+
 // The API change monitor, as documented under "Monitoring endpoints" in
 // infra/Architecture/05 - Self-Maintaining API.md. Both the API and the
 // dashboard build against these shapes.
@@ -166,6 +211,13 @@ export interface ApiProviderSummary {
   changeCounts: Record<ApiChangeStatus, number>;
 }
 
+export interface ApiMetrics {
+  changesDetected: number;
+  repositoriesImpacted: number;
+  migrationPrCount: number;
+  averageDetectionToPrSeconds: number | null;
+}
+
 /** One entry of `GET /api-changes`, newest first. */
 export interface ApiChange {
   id: string;
@@ -200,32 +252,4 @@ export interface ApiChangeFilter {
   provider?: ApiProvider;
   status?: ApiChangeStatus;
   kind?: ApiChangeKind;
-}
-
-export interface RepositoryScan {
-  id: string;
-  trigger: string;
-  status: JobStatus;
-  commitSha: string | null;
-  errorMessage: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/** GET /repositories/:id/api-usage. Usages belong to usageScan, not latestScan. */
-export interface RepositoryApiUsage {
-  fullName: string;
-  latestScan: RepositoryScan | null;
-  usageScan: RepositoryScan | null;
-  usages: Array<{
-    provider: string;
-    file: string;
-    line: number;
-    style: string;
-    method: string | null;
-    operation: string | null;
-    params: string[];
-    modelIds: string[];
-    dynamic: boolean;
-  }>;
 }

@@ -1,8 +1,11 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { loadWorkspace } from '../../config.js';
+import { loadWorkspace, loadConfig } from '../../config.js';
 import { run } from '../../exec.js';
 import { satisfiesMinimum } from '../../release-version.js';
+
+import { projectDirectories } from '../../project-directories.js';
+import { packageDeclaresDependency } from '../../upgrade.js';
 
 const OUTPUT_LIMIT = 4_000;
 
@@ -12,11 +15,14 @@ interface TypecheckRequest {
 }
 
 /**
- * Typechecks a TypeScript repository against the installed SDK when that
- * release meets the required minimum. The SDK minimum is enforced for both
- * JavaScript and TypeScript. With no SDK named in VALIDATE_CONTEXT it passes.
- * Without tsconfig.json it skips compilation. It uses the repository's own TypeScript
- * compiler and does not fetch anything.
+ * Typechecks the installed SDK when that release meets the required minimum.
+ * With no SDK named in VALIDATE_CONTEXT, it passes. An API-change job checks
+ * the directories from `projectDirectories`; any other job checks the
+ * repository root. A directory whose package.json exists and does not list
+ * the SDK passes its part of the check. A directory with no package.json
+ * still has to have the SDK installed at the minimum version, including a
+ * JavaScript repository. Without tsconfig.json it skips compilation. It uses
+ * that directory's TypeScript compiler and does not fetch anything.
  */
 export const check = {
   name: 'typecheck',
@@ -33,9 +39,23 @@ export async function typecheck(): Promise<string | undefined> {
   }
 
   const { repoDir } = loadWorkspace();
+  const directories = process.env.MIGRATION_KIND === 'api_change'
+    ? await projectDirectories(loadConfig())
+    : [repoDir];
+  for (const directory of directories) {
+    const reason = await typecheckProject(directory, request);
+    if (reason) return directory === repoDir ? reason : `${path.relative(repoDir, directory)}: ${reason}`;
+  }
+  return undefined;
+}
+
+async function typecheckProject(repoDir: string, request: TypecheckRequest): Promise<string | undefined> {
   const installed = await installedVersion(repoDir, request.packageName);
   if (installed === 'invalid-name') {
     return `refusing to typecheck a package path: ${request.packageName}`;
+  }
+  if (await manifestOmitsSdk(repoDir, request.packageName)) {
+    return undefined;
   }
   if (installed === undefined) {
     return `${request.packageName}@${request.version} is not installed`;
@@ -72,6 +92,17 @@ export async function typecheck(): Promise<string | undefined> {
   return body
     ? `${request.packageName}@${installed}\n${body}`
     : `${request.packageName}@${installed} failed typecheck with exit code ${result.code}`;
+}
+
+/** A missing manifest still enforces the installed SDK. An existing manifest that does not list it is skipped. */
+async function manifestOmitsSdk(repoDir: string, packageName: string): Promise<boolean> {
+  try {
+    await fs.access(path.join(repoDir, 'package.json'));
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+  return !(await packageDeclaresDependency(repoDir, packageName));
 }
 
 function readRequest(raw: string | undefined): TypecheckRequest | 'invalid' | undefined {

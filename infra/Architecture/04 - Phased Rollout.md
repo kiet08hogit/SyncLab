@@ -42,7 +42,8 @@ Phases 5 to 10 migrate code when an external API ships a breaking change, starti
 The design is in [[05 - Self-Maintaining API]], and the workflow is sketched in [[Self-Maintaining API Workflow.excalidraw]].
 Phases 5 to 9 are implemented.
 Phase 4 Prometheus metrics for queue depth, sandbox creation latency, and LLM token usage are built.
-Phase 10 self-dogfooding remains to be built, including the metric extensions in its steps below.
+Phase 10's repository API pages and its detection, impact, and detection-to-pull-request metrics are implemented.
+Opening a migration pull request on SyncLab itself, which is that phase's completion check, is still outstanding.
 
 ### Phase 5: API Usage Registry & Repository Scanning
 - **Goal:** Know which connected repositories call the Anthropic or OpenAI API, from which files, and with which parameters and models.

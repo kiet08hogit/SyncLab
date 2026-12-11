@@ -356,6 +356,8 @@ The same image also runs the phases of a repository scan (`clone`, then `scan`) 
 | `classify` | yes | no | yes | no (gets only the text to classify) |
 
 The token is only ever present in the phases that clone or push and run nothing but SyncLab's own code.
+`install`, `upgrade`, and `test` spawn repository commands without the phase's job settings.
+Those commands drop `SANDBOX_WORKSPACE`, `REPO_URL`, `REPO_FULL_NAME`, `DEPENDENCY_NAME`, `TARGET_VERSION`, `MIGRATION_KIND`, `API_CHANGE`, `TARGET_FILES`, `BRANCH_NAME`, `TEST_BASELINE`, `BASE_SHA`, `GITHUB_TOKEN`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, and every `LLM_`, `REFACTOR_`, and `VALIDATE_` variable.
 Repository code can still write to the checkout on the volume, including its `.git` directory, so `publish` never runs git there: a planted hook, `core.fsmonitor` command or filter driver would otherwise run beside the token.
 
 Every container also runs as the non-root `node` user, with all Linux capabilities dropped, `no-new-privileges`, a hard memory ceiling with swap disabled, a CPU quota, a PID limit, and a per-phase timeout.
@@ -377,10 +379,12 @@ The package manager comes from the `packageManager` field in `package.json`, oth
 A lockfile is honoured exactly (`npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile` or `--immutable` for Yarn 2+).
 pnpm and yarn run through corepack, at the version `packageManager` pins.
 Corepack's downloads and Yarn 2+'s package cache live on the volume, because the test phase has no network to fetch them again.
+An API-change job whose repository has no root `package.json` installs each package that contains an impacted file.
+A dependency job, and an API-change job with a root `package.json`, still installs only that root.
 
 #### Baseline `test`
 
-Runs the test suite once on the version the repository already had.
+Runs the test suite once on the version the repository already had, in the same directories as `install`.
 If it fails, the job fails straight away: the suite cannot verify a migration, and every refactor attempt would be spent on a failure the model did not cause.
 
 #### `upgrade`
@@ -389,12 +393,14 @@ Upgrades the migrated dependency with the detected package manager (`server/sand
 An API-change job runs this phase only when it names the SDK the change requires.
 That release is a minimum.
 The phase installs it only when the installed SDK is older, and leaves a repository already on that release or a newer one unchanged.
+An API-change upgrade visits the same directories as `install`, and upgrades a directory only when its `package.json` lists that SDK.
+If none of those packages list it, the phase fails because the SDK is not a direct dependency, so the upgrade cannot succeed without installing anything.
 - A dependency job requests the exact target version, so the suite runs against that version and not the newest one a range would allow.
 - The package stays in the `package.json` section it was declared in, and an exact pin stays exact.
   A leading `v` in the version is stripped.
   npm, pnpm, and Yarn save an existing range as `^<version>`.
   Yarn installs the exact target first, then records the range against that target in the lockfile.
-- If the package is not a direct dependency, or the version does not exist, the phase fails.
+- If a package being upgraded does not list the dependency directly, or the version does not exist, the phase fails.
 - The new release's install scripts run, since this phase has no token.
 
 #### `refactor`
@@ -416,7 +422,8 @@ The phase installs it only when the installed SDK is older, and leaves a reposit
 
 #### `test`
 
-Runs the package manager's `test` script in the checkout with no network and no credentials, and saves the full output to the volume so the next `refactor` attempt can correct itself.
+Runs the package manager's `test` script in each directory `install` used, with no network and no credentials, and saves the output to the volume so the next `refactor` attempt can correct itself.
+When more than one package is tested, that file is the last package's output.
 A failing run also drops any validation failure left by the previous attempt, since this attempt never reached validation.
 
 #### `validate`
@@ -427,9 +434,13 @@ The typecheck runs only when the job names the SDK package and version the chang
 For a change found in a versioned Anthropic or OpenAI SDK changelog entry, the worker records that release's package and version when it queues the job.
 It also derives them when running an older queued job that has no SDK metadata.
 A change from an API release note, deprecation page, or OpenAPI spec keeps the installed SDK unless the job explicitly names a required version.
-A repository with no root `tsconfig.json` skips compilation, but must still have the required SDK installed at the minimum version or newer.
+An API-change job typechecks each directory from `projectDirectories`: the repository root, or, when the root has no `package.json`, each package that contains an impacted file.
+Any other job that reaches this check typechecks only the repository root.
+A directory whose `package.json` exists and does not list the SDK is skipped, including when that package has a `tsconfig.json`.
+A directory with no `package.json` still has to have the required SDK installed, so a JavaScript repository is held to the same minimum.
 The named version is a minimum.
-The check fails without compiling when the installed SDK is older, and compiles it when a root `tsconfig.json` is present and the installed SDK is that release or newer.
+The check fails without compiling when that SDK is missing or older.
+A directory with no `tsconfig.json` skips compilation once the installed SDK is that release or newer, and compiles with that directory's TypeScript compiler when a `tsconfig.json` is present.
 The worker passes each check the JSON it builds in `server/api/src/worker/sandbox/validation-context/`, and a check adds its own keys in its own file there.
 A failed check is written to the volume and the next `refactor` attempt reads it.
 The container has no network and no token, so a check cannot call a provider.
@@ -497,19 +508,24 @@ If the phase exits with no result line, the raw log becomes the failure record. 
 | `/dashboard` | Job counts per status that double as filters, the jobs running now, and a searchable job table |
 | `/jobs/[id]` | One job's pipeline track, failure reason, and execution log. The stages, how an API-change job is titled, and which jobs can be retried are in [`web/README.md`](web/README.md#pages) |
 | `/repositories` | Every repository the signed-in user's installations reach, with job totals and last activity |
-| `/repositories/[id]` | Detected API calls, latest scan status, and the completed scan those calls come from. The page is described in [`web/README.md`](web/README.md#pages) |
-| `/api-changes` | The API change monitor's watched Anthropic and OpenAI sources and the breaking changes it found, with a button to check every source now |
+| `/repositories/[id]` | Scanned API calls, latest scan status, the completed scan those calls come from, current impacts, migration links, and a manual scan action. The page is described in [`web/README.md`](web/README.md#pages) |
+| `/api-changes` | The API change monitor's watched Anthropic and OpenAI sources, the breaking changes it found, and the [monitoring metrics](#api-monitoring-metrics), with a button to check every source now |
 | `/operations` | System-wide queue depth, Docker creation latency, and LLM token usage, restricted to operations admins |
 | `/migrations/new` | A form to pick a repository, one of its dependencies, and a target version, which starts a job through `POST /migrations` |
 | `/settings` | GitHub sign-in, and the App installations the signed-in user can access (or an Install SyncLab button when there are none) |
 
 Signed in, migration and repository pages read the API with the user's own GitHub token, and the API limits those answers to that user's repositories.
 Which getters run, and which routes they call, is in [`web/README.md`](web/README.md#data).
-Signed out, the migration and API-change pages show sample data shaped like the API's answers, with a prompt to sign in.
+Signed out, the migration, repository, and API-change pages show sample data shaped like the API's answers, with a prompt to sign in.
 The operations page requires sign-in and authorization through the API's `OPERATIONS_ADMIN_LOGINS`; it never substitutes sample data.
 The gateway also exposes these shared Redis metrics at authenticated `GET /operations` (JSON) and `GET /metrics` (Prometheus text).
 Configuration, metric semantics, and a scrape example are in [`web/README.md`](web/README.md#operations).
 See [`web/README.md`](web/README.md) for the environment variables that enable sign-in.
+
+## API monitoring metrics
+
+`GET /api-metrics` and Prometheus `GET /metrics` report changes detected, repositories with current impacts, and the time from detection to a successful API migration pull request.
+The fields, access scope, and metric names are in [Self-Maintaining API](infra/Architecture/05%20-%20Self-Maintaining%20API.md#monitoring-endpoints).
 
 ## Data model
 
@@ -830,5 +846,4 @@ Next phases from [`infra/Architecture/04 - Phased Rollout.md`](infra/Architectur
 The external API-change workflow in Phases 5 to 9 is built: it scans connected repositories, monitors provider sources, analyzes impacts, migrates confirmed changes, and validates the result.
 Phase 9 rescans the migrated tree after the suite passes, checks literal OpenAI requests against the new spec, and runs the typecheck described in the validate phase when the change names a required SDK release.
 The Phase 9 benchmark proves a partial fix whose tests pass is rejected and the completed fix is accepted.
-Phase 10 will connect SyncLab's own repository and prove the loop opens a migration pull request on SyncLab itself.
-The API-change design and remaining steps are in [`infra/Architecture/05 - Self-Maintaining API.md`](infra/Architecture/05%20-%20Self-Maintaining%20API.md) and [`infra/Architecture/04 - Phased Rollout.md`](infra/Architecture/04%20-%20Phased%20Rollout.md).
+The API-change design and Phase 10 progress are in [`infra/Architecture/05 - Self-Maintaining API.md`](infra/Architecture/05%20-%20Self-Maintaining%20API.md) and [`infra/Architecture/04 - Phased Rollout.md`](infra/Architecture/04%20-%20Phased%20Rollout.md).
