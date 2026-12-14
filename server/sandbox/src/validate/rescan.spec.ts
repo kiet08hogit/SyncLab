@@ -82,6 +82,61 @@ describe('rescan', () => {
     assert.equal(reason, undefined);
   });
 
+  it('accepts a removed parameter when another field of that call was already dynamic', async () => {
+    const withParam = [
+      "import Anthropic from '@anthropic-ai/sdk';",
+      'const client = new Anthropic();',
+      'export function ask(model: string) {',
+      "  return client.messages.create({ model, max_tokens: 512, fallbacks: 'default', messages: [] });",
+      '}',
+    ].join('\n');
+    const withoutParam = withParam.replace(" fallbacks: 'default',", '');
+    await write('src/chat.ts', withParam);
+
+    const reason = await migrate(
+      {
+        target: {
+          provider: 'anthropic',
+          kind: 'param_removed',
+          operation: 'POST /v1/messages',
+          field: 'fallbacks',
+        },
+        removed: [],
+      },
+      { 'src/chat.ts': withoutParam },
+    );
+
+    assert.equal(reason, undefined);
+  });
+
+  it('rejects a new dynamic request that might still send a removed parameter', async () => {
+    await write('src/chat.ts', 'export const ready = true;\n');
+
+    const reason = await migrate(
+      {
+        target: {
+          provider: 'anthropic',
+          kind: 'param_removed',
+          operation: 'POST /v1/messages',
+          field: 'fallbacks',
+        },
+        removed: [],
+      },
+      {
+        'src/chat.ts': [
+          "import Anthropic from '@anthropic-ai/sdk';",
+          'const client = new Anthropic();',
+          'export function ask(model: string) {',
+          '  return client.messages.create({ model, max_tokens: 512, messages: [] });',
+          '}',
+        ].join('\n'),
+      },
+    );
+
+    assert.match(reason ?? '', /builds part of its request at runtime/);
+    assert.match(reason ?? '', /fallbacks/);
+  });
+
   it('rejects hiding the retired model behind a value only known at runtime', async () => {
     await write('src/chat.ts', chat(`'${RETIRED}'`));
 

@@ -180,6 +180,53 @@ describe('refactor phase for an API change', () => {
     assert.equal(await fs.readFile(path.join(outside, 'secret.ts'), 'utf8'), 'export const key = "secret";\n');
   });
 
+  it('on a retry, also rewrites the source test a failure cited, including compiled output', async (t) => {
+    const spec = "import assert from 'node:assert/strict';\nassert.equal(true, true);\n";
+    await fs.mkdir(path.join(repoDir, 'dist'), { recursive: true });
+    await fs.writeFile(path.join(repoDir, 'src', 'chat.spec.ts'), spec);
+    await fs.writeFile(path.join(repoDir, 'dist', 'chat.spec.js'), 'compiled\n');
+    await fs.mkdir(path.join(repoDir, 'node_modules', 'pkg'), { recursive: true });
+    await fs.writeFile(path.join(repoDir, 'node_modules', 'pkg', 'index.js'), 'module.exports = {};\n');
+    const outside = path.join(workspace, 'outside.spec.js');
+    await fs.writeFile(outside, 'outside\n');
+    process.env.REFACTOR_ATTEMPT = '2';
+    const stateDir = path.join(workspace, 'state');
+    await fs.mkdir(stateDir, { recursive: true });
+    await fs.writeFile(
+      path.join(stateDir, 'test-output.txt'),
+      [
+        `not ok 1 - sends the removed parameter`,
+        `  location: 'file://${path.join(repoDir, 'dist', 'chat.spec.js')}:4:5'`,
+        `  error: 'default' !== undefined`,
+        `node_modules/pkg/index.js:1:1`,
+        `${outside}:1:1`,
+      ].join('\n'),
+    );
+    const prompts = stubAnthropic(t, () => 'Nothing to change.');
+
+    const result = await refactor();
+
+    assert.equal(result.ok, true, JSON.stringify(result, null, 2));
+    assert.deepEqual(promptedFiles(prompts), ['src/chat.ts', 'src/chat.spec.ts']);
+    assert.equal(await fs.readFile(outside, 'utf8'), 'outside\n');
+  });
+
+  it('ignores a cited test on the first attempt', async (t) => {
+    await fs.writeFile(path.join(repoDir, 'src', 'chat.spec.ts'), 'assert;\n');
+    const stateDir = path.join(workspace, 'state');
+    await fs.mkdir(stateDir, { recursive: true });
+    await fs.writeFile(
+      path.join(stateDir, 'test-output.txt'),
+      `location: '${path.join(repoDir, 'src', 'chat.spec.ts')}:1:1'\n`,
+    );
+    const prompts = stubAnthropic(t, () => 'Nothing to change.');
+
+    const result = await refactor();
+
+    assert.equal(result.ok, true, JSON.stringify(result, null, 2));
+    assert.deepEqual(promptedFiles(prompts), ['src/chat.ts']);
+  });
+
   it('fails before any model call when an impacted file is over the size or count limit', async (t) => {
     await fs.writeFile(path.join(repoDir, 'src', 'big.ts'), `// ${'x'.repeat(200)}\n`);
     await fs.writeFile(path.join(repoDir, 'src', 'b.ts'), CHAT);
