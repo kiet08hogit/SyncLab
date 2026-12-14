@@ -25,12 +25,25 @@ export async function startMigration(_previous: StartMigrationState, form: FormD
   if (!isPackageName(dependencyName) || !VERSION.test(targetVersion)) {
     return { error: "That dependency or version is not valid." };
   }
+  const acceptedTestFailures = String(form.get("acceptedTestFailures") ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (acceptedTestFailures.length > 50 || acceptedTestFailures.some((title) => title.length > 200)) {
+    return { error: "Name at most 50 failing tests, with each title at most 200 characters." };
+  }
+  const uniqueFailures = [...new Set(acceptedTestFailures)];
 
   let result: Awaited<ReturnType<typeof createMigration>>;
   // The API holds the user to the repositories their installations reach, and
   // answers 404 for any other repository.
   try {
-    result = await createMigration(session.accessToken, { repoFullName, dependencyName, targetVersion });
+    result = await createMigration(session.accessToken, {
+      repoFullName,
+      dependencyName,
+      targetVersion,
+      ...(uniqueFailures.length > 0 ? { acceptedTestFailures: uniqueFailures } : {}),
+    });
   } catch (error) {
     if (error instanceof ApiUnauthorizedError) {
       return { error: "Your GitHub session expired. Sign in again to start a migration." };

@@ -334,6 +334,9 @@ The phases above are a dependency job.
 An `api_change` job skips `upgrade` unless it names that SDK.
 The named release is a minimum.
 A failing baseline says the suite already fails before the migration.
+A manual migration can name those titles in `acceptedTestFailures`.
+The baseline continues when the report names only those titles, and a later run fails when a new title appears.
+A report that does not name each failure still stops the job.
 
 Each phase is a fresh container from the same `synclab-sandbox` image, started with the phase name as its command.
 State passes between phases only through the shared `/workspace` volume: the repository checkout in `/workspace/repo` and small state files in `/workspace/state` (release notes, the last test output, and the last validation failure).
@@ -512,7 +515,7 @@ If the phase exits with no result line, the raw log becomes the failure record. 
 | `/repositories/[id]` | Scanned API calls, latest scan status, the completed scan those calls come from, current impacts, migration links, and a manual scan action. The page is described in [`web/README.md`](web/README.md#pages) |
 | `/api-changes` | The API change monitor's watched Anthropic and OpenAI sources, the breaking changes it found, and the [monitoring metrics](#api-monitoring-metrics), with a button to check every source now |
 | `/operations` | System-wide queue depth, Docker creation latency, and LLM token usage, restricted to operations admins |
-| `/migrations/new` | A form to pick a repository, one of its dependencies, and a target version, which starts a job through `POST /migrations` |
+| `/migrations/new` | A form to pick a repository, one of its dependencies, and a target version, and optionally name tests that already fail, which starts a job through `POST /migrations` |
 | `/settings` | GitHub sign-in, and the App installations the signed-in user can access (or an Install SyncLab button when there are none) |
 
 Signed in, migration and repository pages read the API with the user's own GitHub token, and the API limits those answers to that user's repositories.
@@ -697,7 +700,7 @@ Only failures that could succeed on a later try are retried; everything else is 
 | Other model errors (bad key, unknown model, malformed output) | `FAILED` | no |
 | `GEMINI_API_KEY` or `ANTHROPIC_API_KEY` missing for the selected provider | `FAILED` | no |
 | Clone, validation baseline, install or dependency upgrade failed | `FAILED` | no |
-| Test suite already fails before the upgrade (a dependency job) or before the migration (an API-change job) | `FAILED` | no |
+| Test suite already fails before the upgrade (a dependency job) or before the migration (an API-change job), and the job did not name each reported failure | `FAILED` | no |
 | Tests or validation still failing after `LLM_MAX_ATTEMPTS` | `FAILED` | no |
 | Refactor produced no changes | `FAILED` | no |
 | Infrastructure errors (Docker, GitHub token, database) | while retrying, `QUEUED` after publication is reconciled, otherwise `PUBLISHING`; then `FAILED` | yes |
@@ -837,7 +840,8 @@ Known gaps in the current implementation:
 - Automatic dependency migrations need Dependabot or Renovate running on the repository; SyncLab does not watch npm itself.
   It opens its own pull request next to the bot's rather than pushing onto the bot's branch.
 - Install scripts run without the GitHub token, so dependencies installed from private GitHub repositories or private registries cannot be fetched.
-- A repository whose suite already fails is not migrated at all; there is no way yet to accept a known set of failing tests.
+- A repository whose suite already fails is not migrated, unless a manual `POST /migrations` names those titles in `acceptedTestFailures`.
+  Any other reported failure, or a report that does not name each failure, still stops the job.
 
 Next phases from [`infra/Architecture/04 - Phased Rollout.md`](infra/Architecture/04%20-%20Phased%20Rollout.md):
 

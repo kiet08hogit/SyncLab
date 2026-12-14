@@ -42,6 +42,7 @@ export function NewMigrationForm({ repositories }: { repositories: InstalledRepo
   const [repository, setRepository] = useState("");
   const [dependency, setDependency] = useState("");
   const [version, setVersion] = useState("");
+  const [acceptedFailures, setAcceptedFailures] = useState("");
   const [dependencies, setDependencies] = useState<Load<Dependency[] | null>>({ state: "idle" });
   const [versions, setVersions] = useState<Load<Versions>>({ state: "idle" });
   // Choices can change faster than the requests return; only the newest one may land.
@@ -165,6 +166,24 @@ export function NewMigrationForm({ repositories }: { repositories: InstalledRepo
                 ))}
             </SelectContent>
           </Select>
+        </Field>
+
+        <Field
+          id="accepted-failures"
+          step="04"
+          label="Tests that already fail"
+          hint="Optional. One title per line, copied from the test report. The migration continues when every reported failure is one of these."
+        >
+          <textarea
+            id="accepted-failures"
+            name="acceptedTestFailures"
+            rows={3}
+            value={acceptedFailures}
+            onChange={(event) => setAcceptedFailures(event.target.value)}
+            disabled={pending}
+            placeholder={"adds numbers\nmath › keeps the old shape"}
+            className="w-full resize-y border bg-background px-3 py-2 font-mono text-sm"
+          />
         </Field>
 
         {formState.error && (

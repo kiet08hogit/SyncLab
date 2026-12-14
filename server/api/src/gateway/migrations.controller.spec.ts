@@ -65,6 +65,37 @@ describe('MigrationsController', () => {
     });
   });
 
+  it('passes named test failures through and drops a repeated title', async () => {
+    const { controller, migrationJobs } = setup();
+
+    await controller.createMigration(SERVICE, {
+      repoFullName: 'acme/widgets',
+      dependencyName: 'react',
+      targetVersion: '19.0.0',
+      acceptedTestFailures: ['  adds numbers  ', 'adds numbers', 'math › adds numbers'],
+    });
+
+    expect(migrationJobs.enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        acceptedTestFailures: ['adds numbers', 'math › adds numbers'],
+      }),
+    );
+  });
+
+  it('rejects a test-failure list that is not titles', async () => {
+    const { controller, migrationJobs } = setup();
+
+    await expect(
+      controller.createMigration(SERVICE, {
+        repoFullName: 'acme/widgets',
+        dependencyName: 'react',
+        targetVersion: '19.0.0',
+        acceptedTestFailures: ['ok', ''],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(migrationJobs.enqueue).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['a missing body', undefined],
     ['a missing repoFullName', { dependencyName: 'react', targetVersion: '19.0.0' }],

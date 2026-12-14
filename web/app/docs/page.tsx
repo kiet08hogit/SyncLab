@@ -144,7 +144,10 @@ export default function DocsPage() {
                 <td>
                   <code>test</code>
                 </td>
-                <td>Runs the suite on the current version. A suite that already fails stops the job.</td>
+                <td>
+                  Runs the suite on the current version. A suite that already fails stops the job, unless the migration
+                  named each reported failure.
+                </td>
               </tr>
               <tr>
                 <td>
@@ -319,7 +322,7 @@ export default function DocsPage() {
                 <td>No</td>
               </tr>
               <tr>
-                <td>The test suite already fails before the migration</td>
+                <td>The test suite already fails before the migration, and the job did not name each reported failure</td>
                 <td>No</td>
               </tr>
               <tr>
@@ -486,7 +489,10 @@ npm run dev`}</code>
             Install scripts run without the GitHub token, so dependencies from private GitHub repositories or private
             registries cannot be fetched.
           </li>
-          <li>A repository whose suite already fails is not migrated. There is no way yet to accept known failures.</li>
+          <li>
+            A repository whose suite already fails is not migrated, unless a manual migration names those titles.
+            Any other reported failure still stops the job.
+          </li>
         </ul>
       </Section>
     </article>

@@ -103,6 +103,10 @@ export function buildPhaseEnv(
     env.VALIDATE_CONTEXT = params.validationContext || '{}';
   }
 
+  if (phase === 'test' && params.acceptedTestFailures && params.acceptedTestFailures.length > 0) {
+    env.ACCEPTED_TEST_FAILURES = JSON.stringify(params.acceptedTestFailures);
+  }
+
   if (phaseNeedsToken(phase)) {
     env.GITHUB_TOKEN = params.token;
   }

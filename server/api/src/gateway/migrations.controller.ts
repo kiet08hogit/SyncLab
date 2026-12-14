@@ -30,6 +30,7 @@ export interface CreateMigrationBody {
   repoFullName?: unknown;
   dependencyName?: unknown;
   targetVersion?: unknown;
+  acceptedTestFailures?: unknown;
 }
 
 // Also keeps the name safe to splice into a GitHub API path, which is why a
@@ -40,6 +41,8 @@ const DOT_SEGMENT = /(^|\/)\.{1,2}(\/|$)/;
 // Column widths in prisma/schema.prisma.
 const MAX_DEPENDENCY_NAME_LENGTH = 255;
 const MAX_TARGET_VERSION_LENGTH = 50;
+const MAX_ACCEPTED_FAILURES = 50;
+const MAX_FAILURE_TITLE_LENGTH = 200;
 
 function requireString(value: unknown, field: string, maxLength: number): string {
   if (typeof value !== 'string' || !value.trim()) {
@@ -71,6 +74,34 @@ function parseOffset(value: string | undefined): number | undefined {
     throw new BadRequestException('offset must be an integer from 0 to 1000000');
   }
   return Number(value);
+}
+
+function parseAcceptedTestFailures(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    throw new BadRequestException('acceptedTestFailures must be a list of test titles');
+  }
+  if (value.length > MAX_ACCEPTED_FAILURES) {
+    throw new BadRequestException(
+      `acceptedTestFailures must contain at most ${MAX_ACCEPTED_FAILURES} titles`,
+    );
+  }
+  const titles: string[] = [];
+  for (const item of value) {
+    if (
+      typeof item !== 'string' ||
+      !item.trim() ||
+      item.trim().length > MAX_FAILURE_TITLE_LENGTH ||
+      /[\r\n]/.test(item)
+    ) {
+      throw new BadRequestException(
+        `each acceptedTestFailures title must be a non-empty string of at most ${MAX_FAILURE_TITLE_LENGTH} characters`,
+      );
+    }
+    const title = item.trim();
+    if (!titles.includes(title)) titles.push(title);
+  }
+  return titles;
 }
 
 function optionalString(value: unknown, field: string): string | undefined {
@@ -132,6 +163,7 @@ export class MigrationsController {
       'targetVersion',
       MAX_TARGET_VERSION_LENGTH,
     );
+    const acceptedTestFailures = parseAcceptedTestFailures(body.acceptedTestFailures);
 
     const repo = await this.github.lookupRepository(repoFullName);
     // Same answer as a repository that does not exist, so a user cannot probe
@@ -147,6 +179,7 @@ export class MigrationsController {
       repoUrl: repo.cloneUrl,
       dependencyName,
       targetVersion,
+      ...(acceptedTestFailures !== undefined ? { acceptedTestFailures } : {}),
     });
   }
 

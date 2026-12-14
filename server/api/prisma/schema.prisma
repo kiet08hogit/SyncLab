@@ -39,6 +39,8 @@ model MigrationJob {
   attemptsStarted Int            @default(0) @map("attempts_started")
   pullRequestUrl  String?        @map("pull_request_url") @db.VarChar(255)
   errorMessage    String?        @map("error_message")
+  /// Test titles a manual migration already expects to fail. Empty for a webhook job.
+  acceptedTestFailures String[]  @default([]) @map("accepted_test_failures")
   createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz()
   updatedAt       DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
 

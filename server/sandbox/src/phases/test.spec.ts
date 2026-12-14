@@ -71,7 +71,7 @@ describe('test phase', () => {
     const hidden = [
       'SANDBOX_WORKSPACE', 'REPO_URL', 'REPO_FULL_NAME', 'DEPENDENCY_NAME',
       'TARGET_VERSION', 'MIGRATION_KIND', 'API_CHANGE', 'TARGET_FILES', 'BRANCH_NAME',
-      'TEST_BASELINE', 'BASE_SHA', 'GITHUB_TOKEN', 'GEMINI_API_KEY', 'ANTHROPIC_API_KEY',
+      'TEST_BASELINE', 'ACCEPTED_TEST_FAILURES', 'BASE_SHA', 'GITHUB_TOKEN', 'GEMINI_API_KEY', 'ANTHROPIC_API_KEY',
     ];
     await fs.writeFile(
       path.join(repoDir, 'check-env.js'),
@@ -94,6 +94,7 @@ describe('test phase', () => {
       process.env[name] ??= `set-${name}`;
     }
     process.env.TEST_BASELINE = 'true';
+    process.env.ACCEPTED_TEST_FAILURES = '[]';
     process.env.MIGRATION_KIND = 'dependency';
     process.env.API_CHANGE = '{}';
     process.env.TARGET_FILES = '["src/client.ts"]';
@@ -300,6 +301,70 @@ describe('test phase', () => {
     await runTestPhase();
 
     assert.match((await readTestOutput(stateDir)) ?? '', /TypeError: _\.pluck is not a function/);
+  });
+
+  const KNOWN_FAILURE = `
+✖ failing tests:
+
+test at math.test.js:4:11
+✖ adds numbers (0.7ms)
+  AssertionError: 1 !== 2
+`;
+
+  async function writeFailingReport(): Promise<void> {
+    await fs.writeFile(
+      path.join(repoDir, 'fail-report.js'),
+      `console.log(${JSON.stringify(KNOWN_FAILURE)});\nprocess.exit(1);\n`,
+    );
+    await writeTestScript('node fail-report.js');
+  }
+
+  it('accepts a baseline whose only failure was named on the job', async () => {
+    await writeFailingReport();
+    process.env.TEST_BASELINE = 'true';
+    process.env.ACCEPTED_TEST_FAILURES = JSON.stringify(['adds numbers']);
+
+    const result = await runTestPhase();
+
+    assert.equal(result.ok, true);
+    assert.equal(result.steps[0].exitCode, 0);
+    assert.match(result.steps[0].output, /Accepted known failures: adds numbers/);
+    assert.equal(await readTestOutput(stateDir), undefined);
+  });
+
+  it('rejects a named allowlist when the report contains another failure', async () => {
+    await writeFailingReport();
+    process.env.ACCEPTED_TEST_FAILURES = JSON.stringify(['subtracts numbers']);
+
+    const result = await runTestPhase();
+
+    assert.equal(result.ok, false);
+    assert.equal(result.error, 'test suite failed with exit code 1: adds numbers');
+    assert.match((await readTestOutput(stateDir)) ?? '', /adds numbers/);
+  });
+
+  it('rejects a named allowlist when the report does not name each failure', async () => {
+    await writeTestScript('node -e "console.error(\'boom\'); process.exit(1)"');
+    process.env.ACCEPTED_TEST_FAILURES = JSON.stringify(['adds numbers']);
+
+    const result = await runTestPhase();
+
+    assert.equal(result.ok, false);
+    assert.equal(
+      result.error,
+      'test suite failed with exit code 1, and the report did not name each failure',
+    );
+  });
+
+  it('fails before the suite when the allowlist is not a JSON list', async () => {
+    await writeTestScript('node -e "process.exit(1)"');
+    process.env.ACCEPTED_TEST_FAILURES = 'adds numbers';
+
+    const result = await runTestPhase();
+
+    assert.equal(result.ok, false);
+    assert.equal(result.error, 'ACCEPTED_TEST_FAILURES must be a JSON list of test titles');
+    assert.equal(result.steps.length, 0);
   });
 
   it('fails when the repository defines no test script', async () => {

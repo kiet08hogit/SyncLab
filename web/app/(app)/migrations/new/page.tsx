@@ -100,7 +100,7 @@ function FormSkeleton() {
       aria-label="Loading form"
       className="corner-mark flex flex-col gap-6 border bg-card p-5 sm:p-6"
     >
-      {[0, 1, 2].map((index) => (
+      {[0, 1, 2, 3].map((index) => (
         <div key={index} className="flex flex-col gap-2">
           <Skeleton className="h-3.5 w-28" />
           <Skeleton className="h-10 w-full" />

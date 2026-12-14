@@ -85,6 +85,11 @@ export interface SandboxJobParams {
    * buildValidationContext, so a new check does not change this field.
    */
   validationContext: string;
+  /**
+   * Test titles this job already expects to fail. The test phase accepts a
+   * run whose report names only these. Absent on a webhook job.
+   */
+  acceptedTestFailures?: string[];
 }
 
 /** A scan clones the default branch and parses it; it needs nothing about a migration. */

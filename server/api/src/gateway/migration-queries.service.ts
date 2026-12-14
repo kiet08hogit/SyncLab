@@ -42,6 +42,8 @@ export interface MigrationJobOut {
   status: string;
   pullRequestUrl: string | null;
   errorMessage: string | null;
+  /** Test titles a manual migration already expects to fail. Empty for a webhook job. */
+  acceptedTestFailures: string[];
   createdAt: Date;
   updatedAt: Date;
   repository: RepositoryOut;

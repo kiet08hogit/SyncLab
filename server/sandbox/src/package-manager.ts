@@ -192,7 +192,7 @@ export function packageManagerEnv(workspace: string): NodeJS.ProcessEnv {
   const phaseKeys = new Set([
     'SANDBOX_WORKSPACE', 'REPO_URL', 'REPO_FULL_NAME', 'DEPENDENCY_NAME',
     'TARGET_VERSION', 'MIGRATION_KIND', 'API_CHANGE', 'TARGET_FILES', 'BRANCH_NAME',
-    'TEST_BASELINE', 'BASE_SHA', 'GITHUB_TOKEN', 'GEMINI_API_KEY', 'ANTHROPIC_API_KEY',
+    'TEST_BASELINE', 'ACCEPTED_TEST_FAILURES', 'BASE_SHA', 'GITHUB_TOKEN', 'GEMINI_API_KEY', 'ANTHROPIC_API_KEY',
   ]);
   const env: NodeJS.ProcessEnv = {
     COREPACK_HOME: path.join(workspace, '.corepack'),
