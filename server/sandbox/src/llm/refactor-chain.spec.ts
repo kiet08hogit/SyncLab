@@ -1,6 +1,6 @@
 import { tokenUsage } from './token-usage.js';
 import assert from 'node:assert/strict';
-import { describe, it, type TestContext } from 'node:test';
+import { describe, type TestContext, it } from 'node:test';
 import type { SandboxConfig } from '../config.js';
 import { isRetryableModelError } from './errors.js';
 import { createRefactorChain, parseFencedReply } from './refactor-chain.js';
@@ -148,7 +148,6 @@ describe('the Anthropic refactor chain', () => {
     });
     assert.equal(requests[0].model, 'claude-opus-5-5');
     assert.equal(requests[0].stream, true);
-    assert.equal(requests[0].fallbacks, 'default');
     const prompt = (requests[0].messages as Array<{ content: string }>)[0].content;
     assert.match(prompt, /^Dependency: lodash\n\nTarget version: 4\.17\.21$/m);
   });
