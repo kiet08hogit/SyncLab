@@ -377,8 +377,9 @@ These rules live in `server/api/src/worker/sandbox/container-options.ts`.
 Installs dependencies with their lifecycle scripts, so packages that need a native build step work.
 The package manager comes from the `packageManager` field in `package.json`, otherwise from the lockfile (`pnpm-lock.yaml`, `yarn.lock`, `package-lock.json`), otherwise npm (`server/sandbox/src/package-manager.ts`).
 A lockfile is honoured exactly (`npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile` or `--immutable` for Yarn 2+).
-pnpm and yarn run through corepack, at the version `packageManager` pins.
-Corepack's downloads and Yarn 2+'s package cache live on the volume, because the test phase has no network to fetch them again.
+pnpm and yarn run through corepack. An explicit `packageManager` pin selects that version. A repository with only `yarn.lock` keeps corepack's bundled Yarn 1.22.22; the image does not activate a newer Yarn as the default, because Yarn 4 rejects `--frozen-lockfile`.
+The image prepares `yarn@1.22.22` and `yarn@4.5.0` under `/opt/corepack`, and the `corepack` wrapper copies that cache into `COREPACK_HOME` before running, so those two releases resolve when the test phase has no network and `COREPACK_HOME` is empty.
+Other corepack downloads, and Yarn 2+'s package cache, still live on the volume.
 An API-change job whose repository has no root `package.json` installs each package that contains an impacted file.
 A dependency job, and an API-change job with a root `package.json`, still installs only that root.
 
@@ -408,7 +409,11 @@ If none of those packages list it, the phase fails because the SDK is not a dire
 1. For a dependency job, walks the repository's `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs` files, skipping `node_modules`, `dist`, `build` and similar directories.
 2. Parses each file with Babel and keeps only the files that `import` or `require` the dependency (including deep imports such as `pkg/sub`), recording the imported names and the lines that use them.
    An API-change job sends the files from its impact record instead of this import scan.
-   If any of them cannot be sent (over a limit below, or not a regular file inside the repository), the job fails before any model call, since `validate` would reject every attempt.
+   If an impacted file cannot be sent (over a limit below, or not a regular file inside the repository), the job fails before any model call, since `validate` would reject every attempt.
+   A later attempt also sends source files named in the previous test output.
+   Node's compiled path is read back to source: a `dist` `.js` file is the matching `src` `.ts` or `.tsx` when that file exists, and a `dist` `.jsx` file is the matching `src` `.tsx`.
+   Paths in `node_modules`, outside the checkout, and symlinks are ignored.
+   A cited file that is over the size or count limit is reported and skipped; that skip does not fail the attempt.
    Its prompt is the migration brief in [Self-Maintaining API](infra/Architecture/05%20-%20Self-Maintaining%20API.md#migration-and-validation).
 3. Caps the work at `LLM_MAX_FILES` files of at most `LLM_MAX_FILE_BYTES` each, and reports anything it skipped.
 4. Sends each candidate file to the configured model (`LLM_PROVIDER`, Gemini by default).
@@ -452,14 +457,18 @@ Repository code can rewrite the file, so a later run trusts it only while the di
 
 The `rescan` check scans the migrated tree with the same scanner as a repository scan, and matches it with the same rules as impact analysis:
 - The change being migrated must be gone.
-  A literal match always fails, and a match whose value is only known at runtime fails where the tree had none before, since the scan cannot show that call is fixed.
+  A literal match always fails.
+  A match whose value is only known at runtime fails when that file had no earlier hit the scan can treat as the same call.
+  For `param_removed` and `param_renamed`, an earlier hit of that change in that file counts at any confidence, so removing a literal parameter does not look like a new call when another field was already dynamic.
+  Other kinds compare a runtime match only with earlier hits of the same confidence, so hiding a retired model in a variable still fails.
 - No other confirmed retirement or removal (`model_retired`, `endpoint_removed`, `param_removed`, `param_renamed`) may be newly used: a file with more literal matches than before fails.
 - A file that parsed before the migration and no longer does fails, since the scan cannot see its calls.
 
 Only the source files the clone had are judged: install and test scripts can generate others, such as build output, which the migration neither wrote nor can fix.
 A dependency job has no change being migrated, so it only gets the second rule and the third.
 
-The refactor only sends the files the impact record lists (`TARGET_FILES`), and the default branch can move between the scan and the migration.
+The first refactor attempt sends the files the impact record lists (`TARGET_FILES`). A retry can also send a source file the test output names, but not an unlisted file the suite never cites.
+The default branch can move between the scan and the migration.
 So the baseline run fails, before install and any model call, when the clone has a literal match of the change being migrated in a file the impact record does not list, and the job is not retried: every attempt would fail on a file the model never sees.
 
 The `schema` check runs for an OpenAI API change.

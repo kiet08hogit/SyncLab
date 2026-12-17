@@ -88,6 +88,34 @@ function hitKey(hit: Hit): string {
   return JSON.stringify([provider, kind, operation, field, hit.file, hit.confidence]);
 }
 
+/** A parameter key is either in the object or not. Confidence is not part of that. */
+function isNamedParam(kind: string): boolean {
+  return kind === 'param_removed' || kind === 'param_renamed';
+}
+
+/**
+ * Hits of this change in this file, at every confidence. Removing a literal
+ * parameter leaves the same call dynamic when another field was already a
+ * variable, and that must not look like a new call.
+ */
+function priorHits(baseline: RescanBaseline, hit: Hit): number {
+  const prefix = JSON.stringify([
+    hit.change.provider,
+    hit.change.kind,
+    hit.change.operation,
+    hit.change.field,
+    hit.file,
+  ]);
+  let total = 0;
+  for (const [key, count] of Object.entries(baseline.hits)) {
+    const parts = JSON.parse(key) as unknown[];
+    if (Array.isArray(parts) && JSON.stringify(parts.slice(0, 5)) === prefix) {
+      total += count;
+    }
+  }
+  return total;
+}
+
 async function scanTree(repoDir: string, context: RescanContext) {
   const { files } = await readSourceFiles(repoDir);
   const { usages, unparsed } = scanApiUsage(files);
@@ -100,9 +128,10 @@ function isCompared(hit: Hit): boolean {
 }
 
 /**
- * `impacted` is the impact record's files, the only ones the refactor sends.
- * A literal match of the target anywhere else would fail every attempt, so
- * recording the baseline fails instead, before any model call.
+ * `impacted` is the impact record's files. The first attempt sends those, and
+ * a retry only adds files a test failure named, so a literal match of the
+ * target anywhere else would fail every attempt. Recording the baseline fails
+ * instead, before any model call.
  */
 export async function recordRescanBaseline(
   repoDir: string,
@@ -171,10 +200,13 @@ function describe(change: RescanChange): string {
 
 /**
  * Re-scans the migrated tree. The change being migrated must be gone: a
- * literal match always fails, and a match only known at runtime fails where
- * there was none before, since the scan cannot prove that call is fixed.
- * Every other retirement or removal must not be newly used. Returns the
- * reason for the next refactor attempt, or undefined to pass.
+ * literal match always fails. A match only known at runtime fails when this
+ * file had no earlier hit the scan can treat as the same call, since the scan
+ * cannot prove that call is fixed. For a removed or renamed parameter, an
+ * earlier hit in that file counts at any confidence. Other kinds, including a
+ * retired model hidden in a variable, compare a runtime match only with the
+ * same confidence. Every other retirement or removal must not be newly used.
+ * Returns the reason for the next refactor attempt, or undefined to pass.
  */
 export async function rescan(
   repoDir: string,
@@ -205,9 +237,10 @@ export async function rescan(
     const lines = group.map((hit) => hit.line).join(', ');
     const literal = confidence === ImpactConfidence.CONFIRMED;
 
+    const prior = isNamedParam(change.kind) ? priorHits(baseline, group[0]) : before;
     if (target && literal) {
       problems.push(`${file} (line ${lines}) still ${describe(change)}.`);
-    } else if (group.length > before && target) {
+    } else if (group.length > prior && target) {
       problems.push(
         `${file} (line ${lines}) builds part of its request at runtime, so the re-scan cannot show it no longer ${describe(change)}.`,
       );

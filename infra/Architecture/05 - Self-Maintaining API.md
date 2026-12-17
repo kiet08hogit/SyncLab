@@ -313,7 +313,7 @@ An unknown change is `404`.
 The migration reuses the existing pipeline: `refactor` with the configured `LLM_PROVIDER`, the repository's own test suite, the retry loop that feeds failures back, and `publish`.
 The prompt gets the migration brief in `API_CHANGE`, and it does not name the dependency or target version.
 When the job names the SDK release the change requires, the release notes for that version follow the brief.
-Files come from the impact record instead of from the dependency's imports.
+Files come from the impact record instead of from the dependency's imports. A later attempt may also send a source file the failing test named, as the root README describes.
 
 The worker tells the sandbox phases which kind of job they are running through these environment variables:
 
@@ -325,7 +325,7 @@ The worker tells the sandbox phases which kind of job they are running through t
 | `DEPENDENCY_NAME`, `TARGET_VERSION` | Required for a dependency job. For an API change, set both when the job names the SDK release the change requires, and leave both unset otherwise. `upgrade` throws unless both are set. |
 | `BRANCH_NAME` | The branch `publish` pushes. An API-change job uses the name in the root README. |
 
-`refactor` sends only the listed files that are regular files inside the checkout, and never follows a link repository code planted.
+`refactor` sends the impact's listed files that are regular files inside the checkout, and never follows a link repository code planted. A retry's extra files are the ones the root README describes.
 A listed file that cannot be sent fails the job before any model call, as the root README describes.
 `publish` titles the commit `chore: adapt to <provider> <kind>` and the pull request `Adapt to <provider> <kind>`.
 The kind is written with spaces, and the field or the operation follows it when the change has one.
@@ -335,7 +335,7 @@ The body includes the source, the deadline (or `none announced`), the SDK releas
 Passing tests is necessary but not enough, because a test suite rarely calls the real API.
 So a migration is also validated before `publish`:
 
-1. The scanner runs again on the migrated tree, and the impacted usage must be gone with no new use of anything retired or removed.
+1. The scanner runs again on the migrated tree. What must be gone, and what may remain, is the root README's rescan check.
 2. For OpenAI, literal request objects are checked against the request schema of the new spec.
 3. The typecheck follows the root README's validate phase.
 
