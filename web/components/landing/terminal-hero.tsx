@@ -7,7 +7,7 @@ import styles from "./terminal-hero.module.css";
 const VIDEO = "/videos/hero-terminal.mp4";
 const POSTER = "/videos/hero-terminal-poster.webp";
 
-/** The looping terminal run behind the hero. Stays on its poster for reduced motion. */
+/** Stays on its poster for reduced motion. */
 export function TerminalHero() {
   const video = useRef<HTMLVideoElement>(null);
   const [motion, setMotion] = useState<"full" | "reduced">("reduced");
