@@ -43,37 +43,57 @@ function titledFailures(
   return { names };
 }
 
-/** Node's default reporter. The summary counts a parent whose child failed, so the leaf list under "failing tests" is the set a caller can name. */
+/** Node's default reporter. Every non-subtestsFailed failure is an ✖ line under "failing tests", with no duration when duration_ms is 0. The summary fail count also includes parents that section omits, so it is not the length of this list. */
 function specFailures(output: string): FailedTests | undefined {
   const section = output.split('✖ failing tests:').slice(1).join('✖ failing tests:');
-  const names = [...section.matchAll(/^✖ (.+) \([\d.]+ms\)$/gm)].map((match) => match[1]);
-  if (names.length === 0) return undefined;
+  const marks = section.match(/^✖.*$/gm) ?? [];
+  if (marks.length === 0) return undefined;
+  const names: string[] = [];
+  for (const line of marks) {
+    const match = /^✖ (.+?)(?: \([\d.]+ms\))?$/.exec(line);
+    if (!match) return undefined;
+    names.push(match[1]);
+  }
   return { names };
 }
 
-/** Node's TAP reporter. A parent `not ok` with failureType subtestsFailed is the child failure again, not a second test. */
+/** Node's TAP reporter. A parent whose failureType is 'subtestsFailed' repeats a child failure. Only a type 'test' parent counts toward # fail; cancelledByParent counts toward # cancelled. */
 function tapFailures(output: string): FailedTests | undefined {
   const lines = output.split('\n');
   const names: string[] = [];
+  let failed = 0;
+  let cancelled = 0;
   for (let i = 0; i < lines.length; i++) {
     const header = /^\s*not ok \d+ - (.+)$/.exec(lines[i]);
     if (!header) continue;
+    if (lines[i + 1]?.trim() !== '---') return undefined;
     const yaml: string[] = [];
-    if (lines[i + 1]?.trim() === '---') {
-      for (i += 2; i < lines.length && lines[i].trim() !== '...'; i++) yaml.push(lines[i]);
-    } else {
-      return undefined;
-    }
-    const failureType = yaml.map((line) => line.trim()).find((line) => line.startsWith('failureType:'));
-    if (failureType === "failureType: 'subtestsFailed'" || failureType === 'failureType: subtestsFailed') {
+    for (i += 2; i < lines.length && lines[i].trim() !== '...'; i++) yaml.push(lines[i]);
+    const failureType = yamlField(yaml, 'failureType');
+    const type = yamlField(yaml, 'type');
+    if (failureType === undefined || (type !== "'test'" && type !== "'suite'")) return undefined;
+    if (failureType === "'cancelledByParent'") {
+      cancelled += 1;
+      names.push(header[1]);
       continue;
     }
-    if (!failureType) return undefined;
+    if (failureType === "'subtestsFailed'") {
+      if (type === "'test'") failed += 1;
+      continue;
+    }
     names.push(header[1]);
+    if (type === "'test'") failed += 1;
   }
-  const declared = /^# fail (\d+)\s*$/m.exec(output);
-  if (!declared || names.length === 0) return undefined;
-  const parents = [...output.matchAll(/failureType: 'subtestsFailed'|failureType: subtestsFailed/g)].length;
-  if (names.length + parents !== Number(declared[1])) return undefined;
+  const declaredFail = /^# fail (\d+)\s*$/m.exec(output);
+  const declaredCancelled = /^# cancelled (\d+)\s*$/m.exec(output);
+  if (!declaredFail || !declaredCancelled || names.length === 0) return undefined;
+  if (failed !== Number(declaredFail[1]) || cancelled !== Number(declaredCancelled[1])) return undefined;
   return { names };
+}
+
+function yamlField(yaml: string[], key: string): string | undefined {
+  const prefix = `${key}:`;
+  const line = yaml.map((entry) => entry.trim()).find((entry) => entry.startsWith(prefix));
+  if (line === undefined) return undefined;
+  return line.slice(prefix.length).trim();
 }

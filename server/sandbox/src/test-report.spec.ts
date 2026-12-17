@@ -23,6 +23,7 @@ const TAP = `
     # Subtest: adds numbers
     not ok 1 - adds numbers
       ---
+      type: 'test'
       failureType: 'testCodeFailure'
       error: '1 !== 2'
       ...
@@ -32,10 +33,85 @@ const TAP = `
       ...
 not ok 1 - math
   ---
+  type: 'suite'
   failureType: 'subtestsFailed'
   error: '1 subtest failed'
   ...
+# tests 2
+# suites 1
+# fail 1
+# cancelled 0
+`;
+
+const SPEC_HOOK = `
+✖ suite (0.28ms)
+ℹ tests 2
+ℹ fail 0
+ℹ cancelled 2
+
+✖ failing tests:
+
+test at suite.test.js:8:3
+✖ adds numbers
+  'test did not finish before its parent and was cancelled'
+
+test at suite.test.js:11:3
+✖ second
+  'test did not finish before its parent and was cancelled'
+
+test at suite.test.js:4:1
+✖ suite (0.28ms)
+  Error: hook blew up
+`;
+
+const SPEC_UNREAD = `
+✖ failing tests:
+
+✖ adds numbers (1ms)
+✖\tsecond
+`;
+
+const TAP_NESTED = `
+not ok 1 - adds numbers
+  ---
+  type: 'test'
+  failureType: 'testCodeFailure'
+  error: '1 !== 2'
+  ...
+not ok 2 - parent
+  ---
+  type: 'test'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  ...
+# tests 2
 # fail 2
+# cancelled 0
+`;
+
+const TAP_HOOK = `
+not ok 1 - adds numbers
+  ---
+  type: 'test'
+  failureType: 'cancelledByParent'
+  error: 'test did not finish before its parent and was cancelled'
+  ...
+not ok 2 - second
+  ---
+  type: 'test'
+  failureType: 'cancelledByParent'
+  error: 'test did not finish before its parent and was cancelled'
+  ...
+not ok 3 - suite
+  ---
+  type: 'suite'
+  failureType: 'hookFailed'
+  error: 'hook blew up'
+  ...
+# tests 2
+# suites 1
+# fail 0
+# cancelled 2
 `;
 
 const JEST = `
@@ -59,8 +135,36 @@ describe('readFailedTests', () => {
     assert.deepEqual(readFailedTests(SPEC), { names: ['adds numbers'] });
   });
 
-  it('names a TAP failure and skips a parent whose subtest failed', () => {
+  it('names a TAP failure and skips a suite parent whose subtest failed', () => {
     assert.deepEqual(readFailedTests(TAP), { names: ['adds numbers'] });
+  });
+
+  it('names every spec failure, including a cancelled test with no duration', () => {
+    assert.deepEqual(readFailedTests(SPEC_HOOK), { names: ['adds numbers', 'second', 'suite'] });
+  });
+
+  it('refuses a spec section that still has an unread failure line', () => {
+    assert.equal(readFailedTests(SPEC_UNREAD), undefined);
+  });
+
+  it('counts a TAP test parent toward the fail summary without naming it', () => {
+    assert.deepEqual(readFailedTests(TAP_NESTED), { names: ['adds numbers'] });
+  });
+
+  it('names a TAP hook failure and checks cancelled tests against the cancelled summary', () => {
+    assert.deepEqual(readFailedTests(TAP_HOOK), { names: ['adds numbers', 'second', 'suite'] });
+  });
+
+  it('refuses a TAP summary that counts a suite parent or miscounts cancellations', () => {
+    assert.equal(readFailedTests(TAP.replace('# fail 1', '# fail 2')), undefined);
+    assert.equal(readFailedTests(TAP_HOOK.replace('# cancelled 2', '# cancelled 1')), undefined);
+  });
+
+  it('does not treat an unquoted subtestsFailed diagnostic as a skipped parent', () => {
+    const unquoted = TAP
+      .replace("failureType: 'subtestsFailed'", 'failureType: subtestsFailed')
+      .replace('# fail 1', '# fail 2');
+    assert.equal(readFailedTests(unquoted), undefined);
   });
 
   it('names a Jest failure from the ● title', () => {
