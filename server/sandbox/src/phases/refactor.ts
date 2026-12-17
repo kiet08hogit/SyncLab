@@ -31,8 +31,8 @@ const CITED_FILE =
 /**
  * A retry can correct a test that still expects the removed call. Node reports
  * the compiled file, so `dist/chat.spec.js` is read back as `src/chat.spec.ts`
- * when that source exists. Generated output and anything outside the checkout
- * are left alone.
+ * when that source exists. `node_modules`, paths outside the checkout, and
+ * generated output with no source file are left alone.
  */
 export async function filesCitedByTestFailure(repoDir: string, output: string): Promise<string[]> {
   const seen = new Set<string>();
@@ -94,7 +94,8 @@ async function resolveImpactedFile(repoDir: string, relativePath: string): Promi
 /**
  * Keeps whole repositories out of the prompt. A dependency migration sends
  * only files the AST scan finds importing it, each with its call sites
- * already identified; an API change sends the files its impact recorded.
+ * already identified. An API change sends the files its impact recorded,
+ * and a later attempt also sends source files the failing test named.
  */
 async function selectCandidates(config: SandboxConfig): Promise<Selection> {
   const candidates: Candidate[] = [];

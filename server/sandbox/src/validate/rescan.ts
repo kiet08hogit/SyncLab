@@ -128,9 +128,10 @@ function isCompared(hit: Hit): boolean {
 }
 
 /**
- * `impacted` is the impact record's files, the only ones the refactor sends.
- * A literal match of the target anywhere else would fail every attempt, so
- * recording the baseline fails instead, before any model call.
+ * `impacted` is the impact record's files. The first attempt sends those, and
+ * a retry only adds files a test failure named, so a literal match of the
+ * target anywhere else would fail every attempt. Recording the baseline fails
+ * instead, before any model call.
  */
 export async function recordRescanBaseline(
   repoDir: string,
@@ -199,10 +200,13 @@ function describe(change: RescanChange): string {
 
 /**
  * Re-scans the migrated tree. The change being migrated must be gone: a
- * literal match always fails, and a match only known at runtime fails where
- * there was none before, since the scan cannot prove that call is fixed.
- * Every other retirement or removal must not be newly used. Returns the
- * reason for the next refactor attempt, or undefined to pass.
+ * literal match always fails. A match only known at runtime fails when this
+ * file had no earlier hit the scan can treat as the same call, since the scan
+ * cannot prove that call is fixed. For a removed or renamed parameter, an
+ * earlier hit in that file counts at any confidence. Other kinds, including a
+ * retired model hidden in a variable, compare a runtime match only with the
+ * same confidence. Every other retirement or removal must not be newly used.
+ * Returns the reason for the next refactor attempt, or undefined to pass.
  */
 export async function rescan(
   repoDir: string,
