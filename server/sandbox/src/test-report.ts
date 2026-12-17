@@ -46,14 +46,19 @@ function titledFailures(
 /** Node's default reporter. Every non-subtestsFailed failure is an ✖ line under "failing tests", with no duration when duration_ms is 0. The summary fail count also includes parents that section omits, so it is not the length of this list. */
 function specFailures(output: string): FailedTests | undefined {
   const section = output.split('✖ failing tests:').slice(1).join('✖ failing tests:');
-  const marks = section.match(/^✖.*$/gm) ?? [];
-  if (marks.length === 0) return undefined;
+  const lines = section.split('\n');
   const names: string[] = [];
-  for (const line of marks) {
-    const match = /^✖ (.+?)(?: \([\d.]+ms\))?$/.exec(line);
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith('✖')) continue;
+    const match = /^✖ (.+)$/.exec(lines[i]);
     if (!match) return undefined;
-    names.push(match[1]);
+    const cancelled =
+      (lines[i + 1] ?? '').trim() === "'test did not finish before its parent and was cancelled'";
+    const name = cancelled ? match[1] : match[1].replace(/ \([\d.]+ms\)$/, '');
+    if (name.length === 0) return undefined;
+    names.push(name);
   }
+  if (names.length === 0) return undefined;
   return { names };
 }
 

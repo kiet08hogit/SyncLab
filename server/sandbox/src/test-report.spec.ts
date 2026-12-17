@@ -71,6 +71,23 @@ const SPEC_UNREAD = `
 ✖\tsecond
 `;
 
+const SPEC_TITLE_DURATION = `
+✖ failing tests:
+
+test at suite.test.js:8:3
+✖ waits (500ms)
+  'test did not finish before its parent and was cancelled'
+
+test at suite.test.js:4:1
+✖ suite (0.28ms)
+  Error: hook blew up
+
+test at math.test.js:17:3
+✖ instant (500ms) (0.10025ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  1 !== 2
+`;
+
 const TAP_NESTED = `
 not ok 1 - adds numbers
   ---
@@ -141,6 +158,12 @@ describe('readFailedTests', () => {
 
   it('names every spec failure, including a cancelled test with no duration', () => {
     assert.deepEqual(readFailedTests(SPEC_HOOK), { names: ['adds numbers', 'second', 'suite'] });
+  });
+
+  it('keeps a cancelled spec title that ends in a duration and strips only an appended duration', () => {
+    assert.deepEqual(readFailedTests(SPEC_TITLE_DURATION), {
+      names: ['waits (500ms)', 'suite', 'instant (500ms)'],
+    });
   });
 
   it('refuses a spec section that still has an unread failure line', () => {
