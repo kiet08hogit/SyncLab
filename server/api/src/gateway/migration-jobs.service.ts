@@ -32,6 +32,8 @@ export interface EnqueueMigrationInput {
   repoUrl: string;
   dependencyName: string;
   targetVersion: string;
+  /** Set only when the caller sent the field. A retry that omits it keeps the stored titles. */
+  acceptedTestFailures?: string[];
 }
 
 export interface EnqueueMigrationResult {
@@ -190,6 +192,7 @@ export class MigrationJobsService {
       repo.id,
       input.dependencyName,
       input.targetVersion,
+      input.acceptedTestFailures,
     );
 
     // A redelivered webhook must not open a second pull request, but a job that
@@ -205,7 +208,13 @@ export class MigrationJobsService {
     if (!isNew) {
       const { count } = await this.prisma.migrationJob.updateMany({
         where: { id: job.id, status: JobStatus.FAILED },
-        data: { status: JobStatus.QUEUED, errorMessage: null },
+        data: {
+          status: JobStatus.QUEUED,
+          errorMessage: null,
+          ...(input.acceptedTestFailures !== undefined
+            ? { acceptedTestFailures: input.acceptedTestFailures }
+            : {}),
+        },
       });
 
       if (count === 0) {
@@ -248,6 +257,7 @@ export class MigrationJobsService {
     repositoryId: string,
     dependencyName: string,
     targetVersion: string,
+    acceptedTestFailures: string[] | undefined,
   ) {
     try {
       const job = await this.prisma.migrationJob.create({
@@ -256,6 +266,7 @@ export class MigrationJobsService {
           dependencyName,
           targetVersion,
           status: JobStatus.QUEUED,
+          ...(acceptedTestFailures !== undefined ? { acceptedTestFailures } : {}),
         },
       });
       return { job, isNew: true };

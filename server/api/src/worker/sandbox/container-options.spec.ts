@@ -54,6 +54,16 @@ describe('buildPhaseEnv', () => {
     expect(buildPhaseEnv('test', PARAMS, 1).GITHUB_TOKEN).toBeUndefined();
   });
 
+  it('gives named test failures only to the test phase', () => {
+    const named: SandboxJobParams = { ...PARAMS, acceptedTestFailures: ['adds numbers'] };
+    expect(buildPhaseEnv('test', named, 1).ACCEPTED_TEST_FAILURES).toBe(
+      JSON.stringify(['adds numbers']),
+    );
+    expect(buildPhaseEnv('install', named, 1).ACCEPTED_TEST_FAILURES).toBeUndefined();
+    expect(buildPhaseEnv('refactor', named, 1).ACCEPTED_TEST_FAILURES).toBeUndefined();
+    expect(buildPhaseEnv('test', PARAMS, 1).ACCEPTED_TEST_FAILURES).toBeUndefined();
+  });
+
   it('gives the validation context only to validate, and no credential', () => {
     const withContext: SandboxJobParams = { ...PARAMS, validationContext: '{"rescan":{}}' };
     const env = buildPhaseEnv('validate', withContext, 1);

@@ -232,6 +232,31 @@ describe('MigrationJobsService.enqueue', () => {
     },
   );
 
+  it('stores named failures, and a retry that omits them keeps the stored list', async () => {
+    const { service, jobs } = setup();
+
+    await service.enqueue({ ...INPUT, acceptedTestFailures: ['adds numbers'] });
+    expect(jobs[0]).toMatchObject({ acceptedTestFailures: ['adds numbers'] });
+
+    jobs[0].status = JobStatus.FAILED;
+    await service.enqueue(INPUT);
+
+    expect(jobs[0]).toMatchObject({
+      status: JobStatus.QUEUED,
+      acceptedTestFailures: ['adds numbers'],
+    });
+  });
+
+  it('replaces named failures when a retry sends a new list', async () => {
+    const { service, jobs } = setup();
+    await service.enqueue({ ...INPUT, acceptedTestFailures: ['adds numbers'] });
+    jobs[0].status = JobStatus.FAILED;
+
+    await service.enqueue({ ...INPUT, acceptedTestFailures: ['subtracts numbers'] });
+
+    expect(jobs[0]).toMatchObject({ acceptedTestFailures: ['subtracts numbers'] });
+  });
+
   it('queues an existing FAILED job again', async () => {
     const { service, queue, jobs } = setup();
     await service.enqueue(INPUT);

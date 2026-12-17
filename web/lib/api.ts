@@ -105,7 +105,12 @@ export async function fetchJob(token: string, id: string): Promise<JobDetail | n
 
 export async function createMigration(
   token: string,
-  input: { repoFullName: string; dependencyName: string; targetVersion: string },
+  input: {
+    repoFullName: string;
+    dependencyName: string;
+    targetVersion: string;
+    acceptedTestFailures?: string[];
+  },
 ): Promise<{ id: string } | { error: string }> {
   const response = await request(token, "/migrations", { method: "POST", body: JSON.stringify(input) });
   if (!response.ok) return { error: await errorMessage(response) };

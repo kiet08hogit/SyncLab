@@ -141,6 +141,9 @@ export class MigrationProcessor extends WorkerHost {
         }),
         token,
         llm,
+        ...(record.acceptedTestFailures?.length
+          ? { acceptedTestFailures: record.acceptedTestFailures }
+          : {}),
       };
 
       await this.insertLogsWhileOwned(jobId, record.runToken, [

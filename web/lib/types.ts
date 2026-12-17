@@ -88,6 +88,8 @@ export interface MigrationJob {
   publicationPending?: boolean;
   pullRequestUrl: string | null;
   errorMessage: string | null;
+  /** Test titles a manual migration already expects to fail. */
+  acceptedTestFailures?: string[];
   createdAt: string;
   updatedAt: string;
 }
