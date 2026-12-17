@@ -169,7 +169,6 @@ function createAnthropicChain(config: SandboxConfig): RefactorChain {
       // A safety classifier can decline a request about source code. The
       // server then retries it on the fallback model it recommends.
       betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
       system: FENCED_SYSTEM_PROMPT,
       messages: [{ role: 'user', content: buildUserPrompt(config, request) }],
     });
