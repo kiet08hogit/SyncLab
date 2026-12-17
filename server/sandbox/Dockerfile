@@ -26,8 +26,8 @@ COPY --from=builder /build/dist ./dist
 # at an empty directory. Fill that directory from the releases prepared here
 # before corepack tries to download them.
 RUN mkdir -p /opt/corepack \
-    && COREPACK_HOME=/opt/corepack corepack prepare yarn@1.22.22 --activate \
-    && COREPACK_HOME=/opt/corepack corepack prepare yarn@4.5.0 --activate \
+    && COREPACK_HOME=/opt/corepack corepack prepare yarn@1.22.22 \
+    && COREPACK_HOME=/opt/corepack corepack prepare yarn@4.5.0 \
     && chmod -R a+rX /opt/corepack \
     && rm /usr/local/bin/corepack \
     && printf '%s\n' \
