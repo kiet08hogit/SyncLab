@@ -5,9 +5,8 @@ export interface FailedTests {
 
 /**
  * Names every failure in a Node, Jest, or Vitest report.
- * Returns undefined when the output is not one of those reports, or when the
- * named failures do not account for the whole failure count, so a caller can
- * refuse to treat an unread failure as known.
+ * Returns undefined when the output is not one of those reports, or when any
+ * failure is left unread, so a caller can refuse to treat it as known.
  */
 export function readFailedTests(output: string): FailedTests | undefined {
   const spec = output.includes('✖ failing tests:');

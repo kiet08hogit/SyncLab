@@ -360,7 +360,7 @@ The same image also runs the phases of a repository scan (`clone`, then `scan`) 
 
 The token is only ever present in the phases that clone or push and run nothing but SyncLab's own code.
 `install`, `upgrade`, and `test` spawn repository commands without the phase's job settings.
-Those commands drop `SANDBOX_WORKSPACE`, `REPO_URL`, `REPO_FULL_NAME`, `DEPENDENCY_NAME`, `TARGET_VERSION`, `MIGRATION_KIND`, `API_CHANGE`, `TARGET_FILES`, `BRANCH_NAME`, `TEST_BASELINE`, `BASE_SHA`, `GITHUB_TOKEN`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, and every `LLM_`, `REFACTOR_`, and `VALIDATE_` variable.
+Those commands drop `SANDBOX_WORKSPACE`, `REPO_URL`, `REPO_FULL_NAME`, `DEPENDENCY_NAME`, `TARGET_VERSION`, `MIGRATION_KIND`, `API_CHANGE`, `TARGET_FILES`, `BRANCH_NAME`, `TEST_BASELINE`, `ACCEPTED_TEST_FAILURES`, `BASE_SHA`, `GITHUB_TOKEN`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, and every `LLM_`, `REFACTOR_`, and `VALIDATE_` variable.
 Repository code can still write to the checkout on the volume, including its `.git` directory, so `publish` never runs git there: a planted hook, `core.fsmonitor` command or filter driver would otherwise run beside the token.
 
 Every container also runs as the non-root `node` user, with all Linux capabilities dropped, `no-new-privileges`, a hard memory ceiling with swap disabled, a CPU quota, a PID limit, and a per-phase timeout.
@@ -712,6 +712,7 @@ The worker does not apply a run token read after that session has died to a late
 
 A failed dependency job can also be retried by triggering the same repository, dependency and version again.
 The **Retry migration** button on a failed dependency job does that, through `POST /migrations`.
+Omitting `acceptedTestFailures` on that retry keeps the titles stored on the job. A new list replaces them.
 A cancelled job uses **Restart migration** instead, described above, including an API-change job.
 An API-change job is not queued again by its original trigger once it exists, including when it has `FAILED`.
 
